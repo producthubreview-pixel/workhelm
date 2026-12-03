@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { followUpFormSchema } from "@/lib/followup-schema";
+import { ownsLinkedRecords } from "@/lib/ownership";
 import { Prisma } from "@prisma/client";
 
 export async function GET(req: NextRequest) {
@@ -54,6 +55,9 @@ export async function POST(req: NextRequest) {
       { error: "Validation failed", details: parsed.error.flatten() },
       { status: 400 }
     );
+  }
+  if (!(await ownsLinkedRecords(userId, parsed.data))) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
   const followUp = await db.followUp.create({
     data: {
