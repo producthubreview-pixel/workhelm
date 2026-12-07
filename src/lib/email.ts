@@ -3,7 +3,6 @@ import { MessageTemplateCategory } from "@prisma/client";
 import { db } from "@/lib/db";
 import { DEFAULT_TEMPLATES, fillTemplate } from "@/lib/template-defaults";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
 const fromAddress = "hello@getworkhelm.com";
 
 interface SendEmailParams {
@@ -13,18 +12,32 @@ interface SendEmailParams {
   body?: string;
   /** Use html for system emails such as verification links. */
   html?: string;
+  /** Contractor's own email so lead replies reach them instead of hello@. */
   replyTo?: string;
 }
 
 export async function sendEmail({ to, subject, body, html, replyTo }: SendEmailParams): Promise<boolean> {
   const emailHtml = html || (body || "").split(/\n\s*\n/).map((paragraph) => `<p>${paragraph.replaceAll("\n", "<br />")}</p>`).join("");
-  if (!process.env.RESEND_API_KEY) {
-    console.log(`[EMAIL DISABLED] Would send to ${to}: ${subject}`);
-    console.log(emailHtml);
-    return true;
+  // Outbound gate: the EMAIL_OUTBOUND_ENABLED switch now actually works.
+  // Anything other than the exact string "true" blocks every send and
+  // returns false: a blocked send must NOT be treated as delivered, so
+  // follow-ups stay PENDING instead of being marked COMPLETED.
+  // Production must set EMAIL_OUTBOUND_ENABLED=true at deploy time.
+  // Logs never include recipients, subjects, bodies or key material.
+  if (process.env.EMAIL_OUTBOUND_ENABLED !== "true") {
+    console.log("[EMAIL DISABLED BY SWITCH] Outbound email blocked by EMAIL_OUTBOUND_ENABLED.");
+    return false;
+  }
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) {
+    console.log("[EMAIL DISABLED] Outbound email blocked: RESEND_API_KEY is not set.");
+    return false;
   }
 
   try {
+    // The Resend client is created only after both gates pass, so Preview
+    // runs normally with no RESEND_API_KEY present.
+    const resend = new Resend(apiKey);
     const { error } = await resend.emails.send({
       from: fromAddress,
       to,
@@ -34,14 +47,17 @@ export async function sendEmail({ to, subject, body, html, replyTo }: SendEmailP
     });
 
     if (error) {
-      console.error("Resend send error:", error);
+      // Sanitized: name + status code only. The full error object can echo
+      // request data (for example a rejected recipient address), so it is
+      // never logged.
+      console.error("Resend send error:", JSON.stringify({ name: error?.name ?? null, statusCode: error?.statusCode ?? null }));
       return false;
     }
 
     return true;
   } catch (err) {
-    console.error("Email send failed:", err);
-    console.error("Resend API key prefix:", process.env.RESEND_API_KEY?.substring(0, 8));
+    // Sanitized: error class only, never the message or object.
+    console.error("Email send failed:", err instanceof Error ? err.name : typeof err);
     return false;
   }
 }
@@ -72,7 +88,7 @@ export async function sendTemplateEmail(
       });
       if (saved) {
         if (!saved.enabled) {
-          console.log(`[EMAIL SKIPPED] Template "${category}" is disabled — no email to ${recipientEmail}`);
+          console.log(`[EMAIL SKIPPED] Template "${category}" is disabled - no email sent.`);
           return false;
         }
         template = saved;
@@ -97,7 +113,8 @@ export async function sendTemplateEmail(
       replyTo,
     });
   } catch (error) {
-    console.error(`Failed to send ${category} template email to ${recipientEmail}:`, error);
+    // Sanitized: error class only; database error messages can embed values.
+    console.error(`Failed to send ${category} template email:`, error instanceof Error ? error.name : typeof error);
     return false;
   }
 }
