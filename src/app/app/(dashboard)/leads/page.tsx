@@ -69,7 +69,7 @@ export default function LeadsPage() {
         const ended =
           d.subscriptionStatus === "unpaid" ||
           d.subscriptionStatus === "locked";
-        setAddingPaused(Boolean(paid && ended && d.count > 5));
+        setAddingPaused(Boolean(paid && ended && d.count >= 5));
       })
       .catch(() => {});
   }, []);
