@@ -317,6 +317,16 @@ export default function SettingsPage() {
   const isTrialing = billingStatus?.subscriptionStatus === "trialing";
   const isSubscribed = billingStatus?.subscriptionStatus === "active";
   const isCanceled = billingStatus?.subscriptionStatus === "canceled";
+  // Stored states in which the stored plan is still the live subscription: only
+  // then is its button "Current Plan" and disabled. "locked" and "unpaid" are
+  // recovery states - the buttons stay clickable so the customer can reactivate
+  // their previous plan or pick another (the checkout route still blocks a real
+  // duplicate by checking the subscription live in Stripe).
+  const PLAN_CURRENT_STATUSES = ["active", "trialing", "past_due", "canceled"];
+  const isPlanCurrent = (plan: string) =>
+    billingStatus?.plan === plan &&
+    !!billingStatus?.subscriptionStatus &&
+    PLAN_CURRENT_STATUSES.includes(billingStatus.subscriptionStatus);
   const isStripeReady = billingStatus?.stripeConfigured;
   const isNearLimit = billingStatus?.plan === "STARTER" && leadCount >= 225;
   const isNearFreeLimit = billingStatus?.plan === "FREE" && leadCount >= 4;
@@ -912,7 +922,7 @@ export default function SettingsPage() {
                   {/* Starter & Pro */}
                     <>
                       {/* Starter */}
-                      <div className={`border rounded-xl p-6 ${billingStatus?.plan === "STARTER" ? "border-primary ring-1 ring-primary" : ""}`}>
+                      <div className={`border rounded-xl p-6 ${isPlanCurrent("STARTER") ? "border-primary ring-1 ring-primary" : ""}`}>
                         <h3 className="text-lg font-bold text-gray-900">Starter</h3>
                         <p className="text-3xl font-bold mt-2">
                           $29<span className="text-sm font-normal text-gray-500">/mo</span>
@@ -935,11 +945,11 @@ export default function SettingsPage() {
                         </ul>
                         <Button
                           className="w-full mt-6"
-                          variant={billingStatus?.plan === "STARTER" ? "outline" : "default"}
-                          disabled={billingStatus?.plan === "STARTER" || checkoutLoading || !isStripeReady}
+                          variant={isPlanCurrent("STARTER") ? "outline" : "default"}
+                          disabled={isPlanCurrent("STARTER") || checkoutLoading || !isStripeReady}
                           onClick={() => handleCheckout("starter")}
                         >
-                          {billingStatus?.plan === "STARTER"
+                          {isPlanCurrent("STARTER")
                             ? "Current Plan"
                             : !isStripeReady
                               ? "Coming Soon"
@@ -950,7 +960,7 @@ export default function SettingsPage() {
                       </div>
 
                       {/* Pro */}
-                      <div className={`border rounded-xl p-6 bg-gradient-to-b from-primary/5 to-white ${billingStatus?.plan === "PRO" ? "border-primary ring-1 ring-primary" : "border-primary/30"}`}>
+                      <div className={`border rounded-xl p-6 bg-gradient-to-b from-primary/5 to-white ${isPlanCurrent("PRO") ? "border-primary ring-1 ring-primary" : "border-primary/30"}`}>
                         <div className="flex items-center gap-2">
                           <h3 className="text-lg font-bold text-gray-900">Pro</h3>
                           <Badge className="bg-primary text-white">Popular</Badge>
@@ -974,11 +984,11 @@ export default function SettingsPage() {
                         </ul>
                         <Button
                           className="w-full mt-6"
-                          variant={billingStatus?.plan === "PRO" ? "outline" : "default"}
-                          disabled={billingStatus?.plan === "PRO" || checkoutLoading || !isStripeReady}
+                          variant={isPlanCurrent("PRO") ? "outline" : "default"}
+                          disabled={isPlanCurrent("PRO") || checkoutLoading || !isStripeReady}
                           onClick={() => handleCheckout("pro")}
                         >
-                          {billingStatus?.plan === "PRO"
+                          {isPlanCurrent("PRO")
                             ? "Current Plan"
                             : !isStripeReady
                               ? "Coming Soon"
