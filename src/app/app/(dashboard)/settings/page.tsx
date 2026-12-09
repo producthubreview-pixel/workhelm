@@ -774,7 +774,12 @@ export default function SettingsPage() {
                 <CardDescription>Manage your plan and billing</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                {!isStripeReady ? (
+                {billingStatus === null ? (
+                  <div className="bg-gray-50 border rounded-lg p-6 text-center">
+                    <Loader2 className="h-8 w-8 text-gray-400 mx-auto mb-2 animate-spin" />
+                    <p className="text-sm text-gray-500">Loading billing status...</p>
+                  </div>
+                ) : !isStripeReady ? (
                   <div className="bg-gray-50 border rounded-lg p-6 text-center">
                     <CreditCard className="h-10 w-10 text-gray-400 mx-auto mb-3" />
                     <h3 className="text-lg font-semibold text-gray-700 mb-1">Billing Setup in Progress</h3>
@@ -951,11 +956,13 @@ export default function SettingsPage() {
                         >
                           {isPlanCurrent("STARTER")
                             ? "Current Plan"
-                            : !isStripeReady
-                              ? "Coming Soon"
-                              : checkoutLoading
-                                ? "Loading..."
-                                : "Choose Starter"}
+                            : billingStatus === null
+                              ? "Loading..."
+                              : !isStripeReady
+                                ? "Coming Soon"
+                                : checkoutLoading
+                                  ? "Loading..."
+                                  : "Choose Starter"}
                         </Button>
                       </div>
 
@@ -990,13 +997,15 @@ export default function SettingsPage() {
                         >
                           {isPlanCurrent("PRO")
                             ? "Current Plan"
-                            : !isStripeReady
-                              ? "Coming Soon"
-                              : checkoutLoading
-                                ? "Loading..."
-                                : billingStatus?.plan === "STARTER"
-                                  ? "Upgrade to Pro"
-                                  : "Choose Pro"}
+                            : billingStatus === null
+                              ? "Loading..."
+                              : !isStripeReady
+                                ? "Coming Soon"
+                                : checkoutLoading
+                                  ? "Loading..."
+                                  : billingStatus?.plan === "STARTER"
+                                    ? "Upgrade to Pro"
+                                    : "Choose Pro"}
                         </Button>
                       </div>
                     </>
