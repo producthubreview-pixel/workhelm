@@ -14,7 +14,7 @@ type UsageData = {
 } | null;
 
 // Must match the free allowance in the lead-creation rule in
-// src/app/api/leads/route.ts: unpaid/locked accounts with more than
+// src/app/api/leads/route.ts: unpaid/locked accounts at or over
 // this many leads cannot add new leads.
 const FREE_LIMIT = 5;
 
@@ -54,10 +54,10 @@ export function LeadsUsageBanner() {
   const isNearLimit = !isUnlimited && count >= Math.max(limit - 1, Math.floor(limit * 0.9));
   const isAtLimit = !isUnlimited && count >= limit;
   // Paid account whose access has really ended (unpaid or locked) and
-  // who is over the free allowance: the API already refuses new leads
-  // in this state, so the UI says that instead of showing plan usage.
+  // who is at or over the free allowance: the API already refuses new
+  // leads in this state, so the UI says that instead of showing plan usage.
   const isAddingPaused =
-    isPaidPlan && (isUnpaid || isLocked) && count > FREE_LIMIT;
+    isPaidPlan && (isUnpaid || isLocked) && count >= FREE_LIMIT;
 
   // Determine color scheme
   let barColor = "bg-blue-500";
@@ -111,7 +111,7 @@ export function LeadsUsageBanner() {
                 <p className="font-semibold text-sm text-red-700">Your last payment did not go through and your subscription has ended.</p>
                 <p className="text-xs text-red-600 mt-1">
                   {isAddingPaused
-                    ? `Adding new leads is paused because you have more than ${FREE_LIMIT} leads. Update your payment method in the Billing Portal, or choose a plan to reactivate.`
+                    ? `Adding new leads is paused because you have reached the free allowance of ${FREE_LIMIT} leads. Update your payment method in the Billing Portal, or choose a plan to reactivate.`
                     : "Update your payment method in the Billing Portal. If your subscription has ended, choose a plan on the Settings page to restore full access."}
                 </p>
               </div>
@@ -134,12 +134,12 @@ export function LeadsUsageBanner() {
               <div>
                 <p className="font-semibold text-sm text-red-700">
                   {isLocked
-                    ? "Your subscription has ended and you have too many leads for the Free plan."
+                    ? "Your subscription has ended and your account is locked."
                     : "Your subscription is canceled - access ends at period end."}
                 </p>
                 <p className="text-xs text-red-600 mt-1">
                   {isLocked
-                    ? `You have ${count} leads (Free plan limit: 5). Reactivate your subscription to continue adding leads.`
+                    ? `You have ${count} leads, at or above the free allowance of 5. Your leads stay saved, but adding new leads is paused until you reactivate your subscription.`
                     : "Reactivate in the Stripe Billing Portal to keep full access."}
                 </p>
               </div>
