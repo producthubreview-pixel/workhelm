@@ -93,7 +93,7 @@ export async function POST(req: NextRequest) {
       case "invoice.payment_failed":
         await handlePaymentFailed(event.data.object as Stripe.Invoice);
         break;
-        case "customer.subscription.deleted":
+      case "customer.subscription.deleted":
         await handleSubscriptionEnded(event.data.object as Stripe.Subscription);
         break;
       default:
@@ -273,7 +273,7 @@ async function handleSubscriptionEnded(subscription: Stripe.Subscription) {
   }
   await withCustomerLock(endedCustomer, async (tx) => {
     // Only if this is still the account's current subscription. A delayed
-                         // deletion of an old subscription must not touch a replacement.
+    // deletion of an old subscription must not touch a replacement.
     const user = await tx.user.findFirst({
       where: { stripeSubscriptionId: subscriptionId },
       select: { id: true, stripeCustomerId: true },
