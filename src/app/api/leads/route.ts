@@ -85,18 +85,19 @@ export async function POST(req: NextRequest) {
   }
 
   // Block lead creation only when paid access has really ended: the account
-  // is locked (subscription ended, too many leads) or Stripe has marked it
-  // unpaid after the retry period. past_due (grace) and "canceled" (set to end
-  // at period end, still paid) keep full access.
+  // is locked (subscription ended, at the free allowance) or Stripe has marked
+  // it unpaid after the retry period. past_due (grace) and "canceled" (set to
+  // end at period end, still paid) keep full access. The boundary matches the
+  // FREE plan gate above: at 5 or more leads, adding is blocked.
   if (
     user?.subscriptionStatus === "unpaid" ||
     user?.subscriptionStatus === "locked"
   ) {
     const leadCount = await db.lead.count({ where: { userId } });
-    if (leadCount > 5) {
+    if (leadCount >= 5) {
       return NextResponse.json(
         {
-          error: "Your subscription has ended and you have more than 5 leads. Please reactivate your subscription to continue adding leads.",
+          error: "Your subscription has ended and you have reached the free allowance of 5 leads. Please reactivate your subscription to continue adding leads.",
           code: "SUBSCRIPTION_LOCKED",
         },
         { status: 403 }
