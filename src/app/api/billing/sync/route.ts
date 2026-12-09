@@ -43,7 +43,8 @@ export async function POST() {
         { error: "No Stripe subscription found" },
         { status: 404 }
       );
-    }
+    } 
+    
     // Same per-customer lock as the webhook and checkout, so a manual sync can
     // never interleave with (or undo) a webhook for the same account.
     const out = await db.$transaction(
