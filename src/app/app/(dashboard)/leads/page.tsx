@@ -54,6 +54,30 @@ export default function LeadsPage() {
   const [statusFilter, setStatusFilter] = useState("");
   const [priorityFilter, setPriorityFilter] = useState("");
 
+  // Paid accounts whose subscription has ended (unpaid/locked) and who
+  // are over the free allowance cannot add leads: the API refuses with
+  // 403. Check up front so the button is disabled before the user fills
+  // out the form. The backend stays the enforcer; this is only a hint.
+  const [addingPaused, setAddingPaused] = useState(false);
+
+  const checkAddingPaused = useCallback(() => {
+    fetch("/api/usage/leads")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((d) => {
+        if (!d) return;
+        const paid = d.plan === "STARTER" || d.plan === "PRO";
+        const ended =
+          d.subscriptionStatus === "unpaid" ||
+          d.subscriptionStatus === "locked";
+        setAddingPaused(Boolean(paid && ended && d.count > 5));
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    checkAddingPaused();
+  }, [checkAddingPaused]);
+
   const fetchLeads = useCallback(async () => {
     setLoading(true);
     try {
@@ -98,6 +122,10 @@ export default function LeadsPage() {
     const res = await fetch(`/api/leads/${id}`, { method: "DELETE" });
     if (res.ok) {
       setLeads((prev) => prev.filter((l) => l.id !== id));
+      // The count the limits enforce just changed: refresh the local
+      // paused state and tell the usage banner to refetch.
+      checkAddingPaused();
+      window.dispatchEvent(new Event("workhelm:leads-changed"));
       toast({ title: "Lead deleted" });
     } else {
       toast({ title: "Failed to delete lead", variant: "destructive" });
@@ -111,11 +139,27 @@ export default function LeadsPage() {
     <div>
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold text-gray-900">Leads</h1>
-        <Link href="/app/leads/new">
-          <Button size="sm" className="gap-1">
-            <Plus className="h-4 w-4" /> Add Lead
-          </Button>
-        </Link>
+        {addingPaused ? (
+          <span className="flex items-center gap-2">
+            <Button
+              size="sm"
+              className="gap-1"
+              disabled
+              title="Adding new leads is paused. Reactivate your subscription to continue."
+            >
+              <Plus className="h-4 w-4" /> Add Lead
+            </Button>
+            <span className="text-xs text-red-600">
+              Adding paused. Reactivate to add leads
+            </span>
+          </span>
+        ) : (
+          <Link href="/app/leads/new">
+            <Button size="sm" className="gap-1">
+              <Plus className="h-4 w-4" /> Add Lead
+            </Button>
+          </Link>
+        )}
       </div>
 
       {/* Leads Usage Banner (Free plan only) */}
@@ -171,11 +215,26 @@ export default function LeadsPage() {
       {!loading && leads.length === 0 && (
         <div className="bg-white rounded-xl border p-12 text-center">
           <p className="text-lg text-gray-500 mb-4">No leads yet.</p>
-          <Link href="/app/leads/new">
-            <Button className="gap-1">
-              <Plus className="h-4 w-4" /> Add Your First Lead
-            </Button>
-          </Link>
+          {addingPaused ? (
+            <span className="inline-flex items-center justify-center gap-2">
+              <Button
+                className="gap-1"
+                disabled
+                title="Adding new leads is paused. Reactivate your subscription to continue."
+              >
+                <Plus className="h-4 w-4" /> Add Your First Lead
+              </Button>
+              <span className="text-xs text-red-600">
+                Adding paused. Reactivate to add leads
+              </span>
+            </span>
+          ) : (
+            <Link href="/app/leads/new">
+              <Button className="gap-1">
+                <Plus className="h-4 w-4" /> Add Your First Lead
+              </Button>
+            </Link>
+          )}
         </div>
       )}
 
