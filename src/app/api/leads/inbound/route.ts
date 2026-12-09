@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { rateLimit } from "@/lib/ratelimit";
 
 /**
  * Public inbound endpoint for email-to-lead forwarding.
@@ -57,6 +58,7 @@ function parseSender(from: string | undefined | null): ParsedSender {
 }
 
 export async function POST(req: NextRequest) {
+
   let body: any;
   try {
     body = await req.json();
@@ -85,6 +87,14 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // Abuse protection: fixed-window limit per VALID forwarding code only.
+  // Buckets are created after the code is validated, so random invalid codes
+  // cannot fill the limiter map, and no shared bucket can block other customers.
+  const rl = rateLimit(`inbound:${String(forwardingCode)}`, Number(process.env.INBOUND_LIMIT ?? 30), 60 * 1000);
+  if (!rl.allowed) {
+    return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429, headers: { "Retry-After": String(rl.retryAfterSeconds) } });
+  }
+
   // Same plan-limit enforcement as the authenticated lead creation endpoint,
   // so forwarding email can't be used to bypass limits.
   const leadCount = await db.lead.count({ where: { userId: user.id } });
@@ -109,7 +119,7 @@ export async function POST(req: NextRequest) {
     );
   }
   if (
-    (user.subscriptionStatus === "canceled" ||
+    (user.subscriptionStatus === "unpaid" ||
       user.subscriptionStatus === "locked") &&
     leadCount > 5
   ) {
