@@ -33,6 +33,7 @@ export function LeadsUsageBanner() {
   const { count, limit, subscriptionStatus } = data;
   const isLocked = subscriptionStatus === "locked";
   const isCanceled = subscriptionStatus === "canceled";
+  const isPastDue = subscriptionStatus === "past_due" || subscriptionStatus === "unpaid";
   const isPaidPlan = data.plan === "STARTER" || data.plan === "PRO";
   const isUnlimited = limit === -1 || limit >= 999999;
   const pct = isUnlimited ? 0 : Math.min((count / limit) * 100, 100);
@@ -62,6 +63,25 @@ export function LeadsUsageBanner() {
 
   return (
     <>
+      {isPaidPlan && isPastDue && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 mb-4" data-testid="past-due-warning">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5 text-amber-500 shrink-0" />
+              <div>
+                <p className="font-semibold text-sm text-amber-700">Your last payment did not go through.</p>
+                <p className="text-xs text-amber-600 mt-1">Update your payment method in the Billing Portal to avoid losing access.</p>
+              </div>
+            </div>
+            <Link href="/app/settings?tab=subscription">
+              <Button variant="outline" size="sm" className="gap-1 flex-shrink-0 border-amber-400 text-amber-700">
+                Update payment <ArrowRight className="h-4 w-4" />
+              </Button>
+            </Link>
+          </div>
+        </div>
+      )}
+
       {/* Locked or canceled subscription warning */}
       {isPaidPlan && (isLocked || isCanceled) && (
         <div className="rounded-lg border border-red-300 bg-red-50 p-4 mb-4">
