@@ -8,23 +8,36 @@ import { Button } from "@/components/ui/button";
 type UsageData = {
   count: number;
   plan: string;
-  limit: number;
+  // null = unlimited (PRO). The API cannot send Infinity over JSON.
+  limit: number | null;
   subscriptionStatus?: string | null;
 } | null;
+
+// Must match the free allowance in the lead-creation rule in
+// src/app/api/leads/route.ts: unpaid/locked accounts with more than
+// this many leads cannot add new leads.
+const FREE_LIMIT = 5;
 
 export function LeadsUsageBanner() {
   const [data, setData] = useState<UsageData>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch("/api/usage/leads")
-      .then((res) => {
-        if (!res.ok) throw new Error("Failed");
-        return res.json();
-      })
-      .then((json) => setData(json))
-      .catch(() => setData(null))
-      .finally(() => setLoading(false));
+    const load = () => {
+      fetch("/api/usage/leads")
+        .then((res) => {
+          if (!res.ok) throw new Error("Failed");
+          return res.json();
+        })
+        .then((json) => setData(json))
+        .catch(() => setData(null))
+        .finally(() => setLoading(false));
+    };
+    load();
+    // The leads page dispatches this after a lead is deleted so the
+    // displayed count and the paused state refresh without a reload.
+    window.addEventListener("workhelm:leads-changed", load);
+    return () => window.removeEventListener("workhelm:leads-changed", load);
   }, []);
 
   // Don't show anything while loading
@@ -33,12 +46,18 @@ export function LeadsUsageBanner() {
   const { count, limit, subscriptionStatus } = data;
   const isLocked = subscriptionStatus === "locked";
   const isCanceled = subscriptionStatus === "canceled";
-  const isPastDue = subscriptionStatus === "past_due" || subscriptionStatus === "unpaid";
+  const isPastDue = subscriptionStatus === "past_due";
+  const isUnpaid = subscriptionStatus === "unpaid";
   const isPaidPlan = data.plan === "STARTER" || data.plan === "PRO";
-  const isUnlimited = limit === -1 || limit >= 999999;
+  const isUnlimited = limit === null;
   const pct = isUnlimited ? 0 : Math.min((count / limit) * 100, 100);
   const isNearLimit = !isUnlimited && count >= Math.max(limit - 1, Math.floor(limit * 0.9));
   const isAtLimit = !isUnlimited && count >= limit;
+  // Paid account whose access has really ended (unpaid or locked) and
+  // who is over the free allowance: the API already refuses new leads
+  // in this state, so the UI says that instead of showing plan usage.
+  const isAddingPaused =
+    isPaidPlan && (isUnpaid || isLocked) && count > FREE_LIMIT;
 
   // Determine color scheme
   let barColor = "bg-blue-500";
@@ -47,7 +66,7 @@ export function LeadsUsageBanner() {
   let borderColor = "border-blue-200";
   let icon = <TrendingUp className="h-5 w-5 text-blue-500" />;
 
-  if (isAtLimit) {
+  if (isAddingPaused || isAtLimit) {
     barColor = "bg-red-500";
     textColor = "text-red-700";
     bgColor = "bg-red-50";
@@ -82,6 +101,30 @@ export function LeadsUsageBanner() {
         </div>
       )}
 
+      {/* Unpaid: subscription has ended, not just behind on payment */}
+      {isPaidPlan && isUnpaid && (
+        <div className="rounded-lg border border-red-300 bg-red-50 p-4 mb-4" data-testid="unpaid-warning">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5 text-red-500 shrink-0" />
+              <div>
+                <p className="font-semibold text-sm text-red-700">Your last payment did not go through and your subscription has ended.</p>
+                <p className="text-xs text-red-600 mt-1">
+                  {isAddingPaused
+                    ? `Adding new leads is paused because you have more than ${FREE_LIMIT} leads. Update your payment method in the Billing Portal, or choose a plan to reactivate.`
+                    : "Update your payment method in the Billing Portal. If your subscription has ended, choose a plan on the Settings page to restore full access."}
+                </p>
+              </div>
+            </div>
+            <Link href="/app/settings?tab=subscription">
+              <Button variant="outline" size="sm" className="gap-1 flex-shrink-0 border-red-400 text-red-700">
+                Update payment <ArrowRight className="h-4 w-4" />
+              </Button>
+            </Link>
+          </div>
+        </div>
+      )}
+
       {/* Locked or canceled subscription warning */}
       {isPaidPlan && (isLocked || isCanceled) && (
         <div className="rounded-lg border border-red-300 bg-red-50 p-4 mb-4">
@@ -92,7 +135,7 @@ export function LeadsUsageBanner() {
                 <p className="font-semibold text-sm text-red-700">
                   {isLocked
                     ? "Your subscription has ended and you have too many leads for the Free plan."
-                    : "Your subscription is canceled — access ends at period end."}
+                    : "Your subscription is canceled - access ends at period end."}
                 </p>
                 <p className="text-xs text-red-600 mt-1">
                   {isLocked
@@ -121,18 +164,20 @@ export function LeadsUsageBanner() {
           <div className="flex items-center gap-2 mb-1">
             {icon}
             <p className={`font-semibold text-sm ${textColor}`}>
-              {isUnlimited
-                ? `${count} lead${count === 1 ? "" : "s"}`
-                : isAtLimit
-                  ? "Limit reached. Upgrade to add more leads."
-                  : isNearLimit
-                    ? `${limit - count} lead${limit - count === 1 ? "" : "s"} remaining`
-                    : `${count} of ${limit} leads used`}
+              {isAddingPaused
+                ? "Adding new leads is paused"
+                : isUnlimited
+                  ? `${count} lead${count === 1 ? "" : "s"}`
+                  : isAtLimit
+                    ? "Limit reached. Upgrade to add more leads."
+                    : isNearLimit
+                      ? `${limit - count} lead${limit - count === 1 ? "" : "s"} remaining`
+                      : `${count} of ${limit} leads used`}
             </p>
           </div>
 
-          {/* Progress bar — only for limited plans */}
-          {!isUnlimited && (
+          {/* Progress bar - only for limited plans, hidden while paused */}
+          {!isUnlimited && !isAddingPaused && (
             <>
               <div className="w-full bg-gray-200 rounded-full h-2.5 mt-2">
                 <div
@@ -146,27 +191,45 @@ export function LeadsUsageBanner() {
             </>
           )}
 
-          {isUnlimited && (
+          {isAddingPaused && (
+            <p className="text-xs text-red-600 mt-1">
+              You have {count} lead{count === 1 ? "" : "s"} (free allowance: {FREE_LIMIT}). Your leads stay saved. Reactivate your subscription to add more.
+            </p>
+          )}
+
+          {isUnlimited && !isAddingPaused && (
             <p className="text-xs text-gray-500 mt-1">Unlimited leads on your plan</p>
           )}
         </div>
 
-        {!isUnlimited && (
+        {isAddingPaused ? (
           <Link href="/app/settings?tab=subscription">
             <Button
-              variant={isAtLimit ? "default" : "outline"}
+              variant="default"
               size="sm"
-              className={`gap-1 flex-shrink-0 ${
-                isAtLimit
-                  ? "bg-red-600 hover:bg-red-700 text-white"
-                  : isNearLimit
-                    ? "border-amber-400 text-amber-700 hover:bg-amber-100"
-                    : ""
-              }`}
+              className="gap-1 flex-shrink-0 bg-red-600 hover:bg-red-700 text-white"
             >
-              Upgrade <ArrowRight className="h-4 w-4" />
+              Reactivate <ArrowRight className="h-4 w-4" />
             </Button>
           </Link>
+        ) : (
+          !isUnlimited && (
+            <Link href="/app/settings?tab=subscription">
+              <Button
+                variant={isAtLimit ? "default" : "outline"}
+                size="sm"
+                className={`gap-1 flex-shrink-0 ${
+                  isAtLimit
+                    ? "bg-red-600 hover:bg-red-700 text-white"
+                    : isNearLimit
+                      ? "border-amber-400 text-amber-700 hover:bg-amber-100"
+                      : ""
+                }`}
+              >
+                Upgrade <ArrowRight className="h-4 w-4" />
+              </Button>
+            </Link>
+          )
         )}
       </div>
     </div>
