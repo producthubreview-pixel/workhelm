@@ -84,9 +84,12 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Block lead creation when subscription ended with too many leads
+  // Block lead creation only when paid access has really ended: the account
+  // is locked (subscription ended, too many leads) or Stripe has marked it
+  // unpaid after the retry period. past_due (grace) and "canceled" (set to end
+  // at period end, still paid) keep full access.
   if (
-    user?.subscriptionStatus === "canceled" ||
+    user?.subscriptionStatus === "unpaid" ||
     user?.subscriptionStatus === "locked"
   ) {
     const leadCount = await db.lead.count({ where: { userId } });
