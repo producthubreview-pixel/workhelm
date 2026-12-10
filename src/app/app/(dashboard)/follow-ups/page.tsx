@@ -55,8 +55,14 @@ type FollowUp = {
   id: string;
   title: string;
   dueAt: string;
-  status: "OPEN" | "COMPLETED";
+  status: "OPEN" | "COMPLETED" | "CANCELLED";
   completedAt: string | null;
+  approvedAt: string | null;
+  deliveryOutcome: string | null;
+  sequence: "LEAD" | "ESTIMATE" | null;
+  stoppedReason: string | null;
+  repliedAt: string | null;
+  lastFailedAt: string | null;
   notes: string | null;
   leadId: string | null;
   customerId: string | null;
@@ -73,6 +79,7 @@ const TABS = [
   { key: "upcoming", label: "Upcoming" },
   { key: "overdue", label: "Overdue" },
   { key: "completed", label: "Completed" },
+  { key: "drafts", label: "Drafts" },
 ] as const;
 
 type TabKey = (typeof TABS)[number]["key"];
@@ -104,6 +111,8 @@ export default function FollowUpsPage() {
   const [formEstimateId, setFormEstimateId] = useState("");
   const [formNotes, setFormNotes] = useState("");
 
+  const [automationPaused, setAutomationPaused] = useState(false);
+  const [summary, setSummary] = useState<{ pending: number; sent: number; stopped: number; failed: number } | null>(null);
   const [leads, setLeads] = useState<Option[]>([]);
   const [customers, setCustomers] = useState<Option[]>([]);
   const [estimates, setEstimates] = useState<Option[]>([]);
@@ -111,6 +120,10 @@ export default function FollowUpsPage() {
   const fetchFollowUps = useCallback(async () => {
     setLoading(true);
     try {
+      fetch("/api/followups/summary")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => d && setSummary(d))
+        .catch(() => {});
       const res = await fetch("/api/followups");
       if (res.ok) {
         const data = await res.json();
@@ -142,6 +155,15 @@ export default function FollowUpsPage() {
       if (customersRes.ok) {
         const data = await customersRes.json();
         setCustomers(data.map((c: any) => ({ id: c.id, label: c.name })));
+      }
+      try {
+        const settingsRes = await fetch("/api/settings/automation");
+        if (settingsRes.ok) {
+          const st = await settingsRes.json();
+          setAutomationPaused(st.automationEnabled === false);
+        }
+      } catch {
+        /* banner is advisory only */
       }
       if (estimatesRes.ok) {
         const data = await estimatesRes.json();
@@ -176,7 +198,14 @@ export default function FollowUpsPage() {
         filtered = followUps.filter((f) => f.status === "OPEN" && new Date(f.dueAt) < now);
         break;
       case "completed":
-        filtered = followUps.filter((f) => f.status === "COMPLETED");
+        // Cancelled rows are not completions; they stay visible under Drafts
+        // with their Cancelled badge.
+        filtered = followUps.filter(
+          (f) => f.status === "COMPLETED"
+        );
+        break;
+      case "drafts":
+        filtered = followUps.filter((f) => f.title.startsWith("[DRAFT] "));
         break;
     }
     if (search.trim()) {
@@ -198,6 +227,7 @@ export default function FollowUpsPage() {
     upcoming: getFiltered("upcoming").length,
     overdue: getFiltered("overdue").length,
     completed: getFiltered("completed").length,
+    drafts: getFiltered("drafts").length,
   };
 
   async function handleComplete(id: string) {
@@ -348,6 +378,8 @@ export default function FollowUpsPage() {
   }
 
   function getCardStyle(fu: FollowUp, tab: TabKey): string {
+    if (fu.status === "CANCELLED") return "border-l-4 border-l-gray-300";
+    if (fu.status === "COMPLETED" && fu.deliveryOutcome === "SIMULATED") return "border-l-4 border-l-sky-300";
     if (fu.status === "COMPLETED") return "border-l-4 border-l-green-400";
     if (tab === "overdue") return "border-l-4 border-l-red-400 bg-red-50/30";
     if (tab === "today") return "border-l-4 border-l-amber-400";
@@ -360,6 +392,12 @@ export default function FollowUpsPage() {
 
   return (
     <div>
+      {automationPaused && (
+        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Automation is paused: no new drafts will be created and nothing will be sent.
+          Re-enable it under Settings → AI Drafts.
+        </div>
+      )}
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold text-gray-900">Follow-Ups</h1>
         <Button onClick={openCreate} size="sm">
@@ -368,9 +406,25 @@ export default function FollowUpsPage() {
         </Button>
       </div>
 
+      {summary && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6" data-testid="followup-summary">
+          {([
+            ["Pending", summary.pending, "text-gray-900"],
+            ["Sent", summary.sent, "text-green-700"],
+            ["Stopped", summary.stopped, "text-amber-700"],
+            ["Failed", summary.failed, "text-red-700"],
+          ] as const).map(([label, n, color]) => (
+            <div key={label} className="rounded-md border bg-white px-4 py-3">
+              <div className={`text-2xl font-semibold ${color}`}>{n}</div>
+              <div className="text-xs text-gray-500">{label} automatic follow-ups</div>
+            </div>
+          ))}
+        </div>
+      )}
+
       <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as TabKey)}>
         <div className="flex items-center gap-4 mb-6 flex-wrap">
-          <TabsList>
+          <TabsList className="flex-wrap h-auto justify-start">
             {TABS.map((t) => (
               <TabsTrigger key={t.key} value={t.key} className="relative">
                 {t.label}
@@ -420,6 +474,13 @@ export default function FollowUpsPage() {
               </div>
             ) : (
               <div className="space-y-3">
+                {t.key === "completed" && (
+                  <p className="text-sm text-gray-500">
+                    {getFiltered(t.key).filter((f) => !f.deliveryOutcome).length} completed by a person
+                    {" · "}
+                    {getFiltered(t.key).filter((f) => f.deliveryOutcome === "SIMULATED").length} simulated (no real message was sent)
+                  </p>
+                )}
                 {getFiltered(t.key).map((fu) => {
                   const related = getRelatedLabel(fu);
                   return (
@@ -427,9 +488,9 @@ export default function FollowUpsPage() {
                       <CardContent className="p-4">
                         <div className="flex flex-col sm:flex-row sm:items-start gap-3">
                           <div className="flex-1 min-w-0">
-                            <div className="flex items-start gap-2">
-                              <div className="flex-1 min-w-0">
-                                <h3 className="font-semibold text-gray-900 truncate">{fu.title}</h3>
+                            <div className="flex flex-wrap items-start gap-2">
+                              <div className="w-full sm:flex-1 sm:w-auto min-w-0">
+                                <h3 className="font-semibold text-gray-900 break-words">{fu.title}</h3>
                                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-sm text-gray-500">
                                   <span className="flex items-center gap-1">
                                     <Clock className="h-3.5 w-3.5" />
@@ -449,9 +510,63 @@ export default function FollowUpsPage() {
                                   )}
                                 </div>
                               </div>
+                              {fu.title.startsWith("[DRAFT] ") && (
+                                <Badge className="bg-amber-100 text-amber-800 border-amber-200">
+                                  Draft
+                                </Badge>
+                              )}
+                              {fu.approvedAt && (
+                                <Badge className="bg-green-100 text-green-800 border-green-200">
+                                  Approved {formatDate(fu.approvedAt)}
+                                </Badge>
+                              )}
+                              {fu.status === "COMPLETED" && fu.deliveryOutcome === "SIMULATED" && (
+                                <Badge className="bg-sky-100 text-sky-800 border-sky-200">Simulated - no message sent</Badge>
+                              )}
+                              {fu.sequence && (
+                                <Badge className="bg-violet-100 text-violet-800 border-violet-200">
+                                  {fu.sequence === "LEAD" ? "Lead sequence" : "Estimate sequence"}
+                                </Badge>
+                              )}
+                              {fu.repliedAt && (
+                                <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200">
+                                  Customer replied {formatDate(fu.repliedAt)}
+                                </Badge>
+                              )}
+                              {fu.stoppedReason === "REPLIED" && !fu.repliedAt && (
+                                <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200">
+                                  Stopped: customer replied
+                                </Badge>
+                              )}
                               <Badge className={FOLLOWUP_STATUS_COLORS[isOverdue(fu) ? "OVERDUE" : fu.status] || "bg-gray-100"}>
-                                {isOverdue(fu) ? "Overdue" : fu.status}
+                                {isOverdue(fu)
+                                  ? "Overdue"
+                                  : fu.status === "OPEN"
+                                    ? "Scheduled"
+                                    : fu.status === "CANCELLED"
+                                      ? "Cancelled"
+                                      : "Completed"}
                               </Badge>
+                              {fu.status === "COMPLETED" && fu.deliveryOutcome && fu.deliveryOutcome !== "SIMULATED" && (
+                                <Badge className="bg-green-100 text-green-800 border-green-200">Sent</Badge>
+                              )}
+                              {fu.status === "COMPLETED" && !fu.deliveryOutcome && (
+                                <Badge className="bg-gray-100 text-gray-700 border-gray-200">Completed by you</Badge>
+                              )}
+                              {fu.status === "OPEN" && fu.lastFailedAt && (
+                                <Badge className="bg-red-100 text-red-800 border-red-200">
+                                  Delivery failed {formatDate(fu.lastFailedAt)} - will retry
+                                </Badge>
+                              )}
+                              {fu.stoppedReason && fu.stoppedReason !== "REPLIED" && (
+                                <Badge className="bg-orange-100 text-orange-800 border-orange-200">
+                                  {fu.stoppedReason === "OWNER_STOPPED"
+                                    ? "Stopped: by you"
+                                    : fu.stoppedReason === "SEQUENCE_REPLACED"
+                                      ? "Stopped: estimate revised"
+                                      : `Stopped: ${fu.stoppedReason.toLowerCase().replace(/_/g, " ")}`}
+                                </Badge>
+                              )}
                             </div>
                             {fu.notes && (
                               <p className="text-sm text-gray-600 mt-2 line-clamp-2">{fu.notes}</p>

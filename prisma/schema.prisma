@@ -35,6 +35,7 @@ enum EstimateStatus {
 enum FollowUpStatus {
   OPEN
   COMPLETED
+  CANCELLED
   OVERDUE
 }
 
@@ -46,6 +47,7 @@ enum MessageTemplateCategory {
   APPOINTMENT
   THANK_YOU
   REVIEW_REQUEST
+  REACTIVATION
 }
 
 enum Plan {
@@ -62,6 +64,7 @@ model User {
   password            String?
   image               String?
   businessName        String?
+  reviewLink          String?
   phone               String?
   address             String?
   businessCategory    String?
@@ -121,45 +124,51 @@ model VerificationToken {
 }
 
 model Lead {
-  id              String      @id @default(cuid())
-  userId          String
-  firstName       String
-  lastName        String?
-  phone           String?
-  email           String?
-  serviceAddress  String?
-  city            String?
-  state           String?
-  zip             String?
+  id               String       @id @default(cuid())
+  userId           String
+  firstName        String
+  lastName         String?
+  phone            String?
+  email            String?
+  serviceAddress   String?
+  city             String?
+  state            String?
+  zip              String?
   serviceRequested String?
-  estimatedValue  Float?
-  source          String?
-  status          LeadStatus  @default(NEW)
-  priority        LeadPriority @default(MEDIUM)
-  lastContactedAt DateTime?
-  nextFollowUpAt  DateTime?
-  notes           String?
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
+  estimatedValue   Float?
+  source           String?
+  status           LeadStatus   @default(NEW)
+  priority         LeadPriority @default(MEDIUM)
+  lastContactedAt  DateTime?
+  nextFollowUpAt   DateTime?
+  optedOut         Boolean      @default(false)
+  optedOutAt       DateTime?
+  optOutSource     String?
+  notes            String?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
 
-  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  followUps  FollowUp[]
-  customer   Customer?
-  estimates  Estimate[]
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  followUps FollowUp[]
+  customer  Customer?
+  estimates Estimate[]
 }
 
 model Customer {
-  id                 String    @id @default(cuid())
-  userId             String
-  name               String
-  phone              String?
-  email              String?
-  serviceAddress     String?
-  notes              String?
-  isArchived         Boolean   @default(false)
-  convertedFromLeadId String?   @unique
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
+  id                  String   @id @default(cuid())
+  userId              String
+  name                String
+  phone               String?
+  email               String?
+  serviceAddress      String?
+  notes               String?
+  isArchived          Boolean  @default(false)
+  optedOut            Boolean  @default(false)
+  optedOutAt          DateTime?
+  optOutSource        String?
+  convertedFromLeadId String?  @unique
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   lead      Lead?      @relation(fields: [convertedFromLeadId], references: [id], onDelete: SetNull)
@@ -168,37 +177,60 @@ model Customer {
 }
 
 model Estimate {
-  id              String         @id @default(cuid())
-  userId          String
-  customerId      String?
-  leadId          String?
-  title           String
-  amount          Float?
-  status          EstimateStatus @default(DRAFT)
-  declinedReason  String?
-  createdAt       DateTime       @default(now())
-  expiresAt       DateTime?
-  nextFollowUpAt  DateTime?
-  notes           String?
+  id             String         @id @default(cuid())
+  userId         String
+  customerId     String?
+  leadId         String?
+  title          String
+  amount         Float?
+  status         EstimateStatus @default(DRAFT)
+  declinedReason String?
+  createdAt      DateTime       @default(now())
+  expiresAt      DateTime?
+  nextFollowUpAt DateTime?
+  notes          String?
+  followUpAnchorAt DateTime?
+  // Job completion is separate from the sales status: an ACCEPTED estimate is
+  // a won sale, not finished work. Set when the owner marks the job done.
+  jobCompletedAt DateTime?
 
   user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   customer  Customer?  @relation(fields: [customerId], references: [id], onDelete: Cascade)
   lead      Lead?      @relation(fields: [leadId], references: [id], onDelete: SetNull)
   followUps FollowUp[]
+  @@index([leadId])
 }
 
 model FollowUp {
-  id          String         @id @default(cuid())
-  userId      String
-  title       String
-  dueAt       DateTime
-  leadId      String?
-  customerId  String?
-  estimateId  String?
+  id               String                   @id @default(cuid())
+  userId           String
+  title            String
+  dueAt            DateTime
+  leadId           String?
+  customerId       String?
+  estimateId       String?
   templateCategory MessageTemplateCategory?
-  notes       String?
-  status      FollowUpStatus @default(OPEN)
-  completedAt DateTime?
+  notes            String?
+  status           FollowUpStatus           @default(OPEN)
+  completedAt      DateTime?
+  approvedAt       DateTime?
+  // Durable delivery ledger: null = never delivered; "SIMULATED" = simulated
+  // delivery recorded (no real message). Real channels get their own values
+  // when a provider exists. Replaces classification via notes text markers.
+  deliveryOutcome  String?
+  // Set when the in-flight lease is taken; lets a later tick tell a stale
+  // lease (worker died BEFORE the provider call - never dispatched, safe to
+  // reclaim) from a live one. HANDED_OFF rows are never auto-reclaimed.
+  dispatchStartedAt DateTime?
+  deliveredAt      DateTime?
+  providerEmailId  String? @unique
+  deliveredEmail   String?
+  sequence         FollowUpSequence?
+  replyToken       String?           @unique
+  stoppedReason    String?
+  repliedAt        DateTime?
+
+  @@index([userId, sequence])
 
   user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   lead     Lead?     @relation(fields: [leadId], references: [id], onDelete: Cascade)
@@ -217,4 +249,75 @@ model MessageTemplate {
   updatedAt DateTime               @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+enum FollowUpSequence {
+  LEAD
+  ESTIMATE
+}
+
+model AutomationSetting {
+  userId                 String   @id
+  automationEnabled      Boolean  @default(false)
+  simulatedDelivery      Boolean  @default(true)
+  sendingMode            String   @default("manual") // "manual" (default) | "automatic"
+  estimateFollowUpDays   Int[]    @default([])
+  leadFollowUpDays       Int[]    @default([])
+  // Phase 4 safety controls (all optional; null = unrestricted):
+  businessHoursStart     Int? // local hour 0-23, account timezone
+  businessHoursEnd       Int? // exclusive; supports overnight windows
+  dailySendCap           Int? // max simulated deliveries per UTC day
+  preferredChannel       String? // EMAIL | SMS - stored preference only; no real sending exists
+  // Stage 6 (staging, drafts only - approval required, nothing sends):
+  reviewRequestsEnabled  Boolean  @default(true)
+  reviewRequestTrigger   String   @default("manual") // "manual" (default) | "on_estimate_accepted" (experimental proxy - acceptance is NOT job completion)   // draft a review request after an accepted estimate
+  reviewRequestDelayDays Int      @default(3)
+  reactivationEnabled    Boolean  @default(false) // draft reactivation outreach for stale leads
+  reactivationAfterDays  Int      @default(14)
+  updatedAt              DateTime @default(now()) @updatedAt
+}
+
+model ActivityLog {
+  id         String   @id @default(cuid())
+  userId     String
+  kind       String
+  followUpId String?
+  estimateId String?
+  leadId     String?
+  detail     String
+  createdAt  DateTime @default(now())
+}
+
+model DailySendCounter {
+  userId String
+  day    String
+  count  Int    @default(0)
+
+  @@id([userId, day])
+}
+
+model SchedulerLock {
+  id   String  @id
+  busy Boolean @default(false)
+  // Set on each successful claim. claimedAt drives stale-lock recovery;
+  // claimToken (fresh UUID per claim) fences release so a stalled older
+  // worker cannot clear a newer claim.
+  claimedAt  DateTime?
+  claimToken String?
+  // Heartbeat: set when a scheduled run finishes. Used only to detect a
+  // scheduler that has stopped firing (health route + dashboard notice).
+  lastFinishedAt DateTime?
+}
+
+model UsageCounter {
+  userId              String
+  day                 String
+  draftsCreated       Int    @default(0)
+  simulatedSends      Int    @default(0)
+  estimatesCreated    Int    @default(0)
+  estimatesMarkedSent Int    @default(0)
+  manualTicks         Int    @default(0)
+  cronTicks           Int    @default(0)
+
+  @@id([userId, day])
 }

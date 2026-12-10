@@ -79,7 +79,7 @@ export async function PUT(
   //                   scheduled date so they don't linger as stale items
   if (data.nextFollowUpAt) {
     const existingOpen = await db.followUp.findFirst({
-      where: { leadId: id, userId, status: "OPEN" },
+      where: { leadId: id, userId, status: "OPEN", NOT: { id: { startsWith: "draftfu_" } } },
       orderBy: { dueAt: "asc" },
     });
     if (existingOpen) {
@@ -90,7 +90,7 @@ export async function PUT(
       // Older leads may have accumulated multiple automatic follow-ups. Keep
       // the workflow to one open follow-up going forward.
       await db.followUp.deleteMany({
-        where: { leadId: id, userId, status: "OPEN", id: { not: existingOpen.id } },
+        where: { leadId: id, userId, status: "OPEN", id: { not: existingOpen.id }, NOT: { id: { startsWith: "draftfu_" } } },
       });
     } else {
       const followUpName =
@@ -112,7 +112,14 @@ export async function PUT(
     // The previously scheduled date was cleared — drop OPEN follow-ups so the
     // lead's follow-up disappears from Follow-Ups / Today consistently.
     await db.followUp.deleteMany({
-      where: { leadId: id, userId, status: "OPEN" },
+      where: { leadId: id, userId, status: "OPEN", NOT: { id: { startsWith: "draftfu_" } } },
+    });
+  }
+
+  if (updated.status === "WON" || updated.status === "LOST") {
+    await db.followUp.updateMany({
+      where: { leadId: id, userId, status: "OPEN", id: { startsWith: "draftfu_" } },
+      data: { status: "CANCELLED", approvedAt: null, stoppedReason: updated.status },
     });
   }
 

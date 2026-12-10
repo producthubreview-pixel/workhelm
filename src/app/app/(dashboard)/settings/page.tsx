@@ -191,9 +191,11 @@ export default function SettingsPage() {
   const billingResult = searchParams.get("billing");
   const checkoutSessionId = searchParams.get("session_id");
   useEffect(() => {
+    // Wait for the Toaster to subscribe after the first render. Clean up the
+    // timer on navigation and React's development effect replay.
     if (billingResult === "cancelled") {
-      toast({ title: "Checkout cancelled", description: "You can subscribe anytime.", variant: "destructive" });
-      return;
+      const timer = window.setTimeout(() => toast({ title: "Checkout cancelled", description: "You can subscribe anytime.", variant: "destructive" }), 0);
+      return () => window.clearTimeout(timer);
     }
     if (billingResult !== "success") return;
 
@@ -202,8 +204,8 @@ export default function SettingsPage() {
       description: "Use Sync on the Billing tab to refresh your status.",
     });
     if (!checkoutSessionId) {
-      showUnconfirmed();
-      return;
+      const timer = window.setTimeout(showUnconfirmed, 0);
+      return () => window.clearTimeout(timer);
     }
 
     let cancelled = false;
@@ -463,7 +465,7 @@ export default function SettingsPage() {
       )}
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="w-full max-w-md grid grid-cols-4 mb-8">
+        <TabsList className="w-full max-w-2xl grid h-auto grid-cols-2 gap-1 sm:grid-cols-5 mb-8">
           <TabsTrigger value="profile" className="flex items-center gap-2">
             <Settings className="h-4 w-4" /> Profile
           </TabsTrigger>
@@ -473,6 +475,7 @@ export default function SettingsPage() {
           <TabsTrigger value="subscription" className="flex items-center gap-2">
             <CreditCard className="h-4 w-4" /> Billing
           </TabsTrigger>
+          <TabsTrigger value="automation">Follow-ups</TabsTrigger>
           <TabsTrigger value="forwarding" className="flex items-center gap-2">
             <Mail className="h-4 w-4" /> Forwarding
           </TabsTrigger>
@@ -697,6 +700,9 @@ export default function SettingsPage() {
         </TabsContent>
 
         {/* Lead Forwarding Tab */}
+        <TabsContent value="automation">
+          <Card><CardContent className="space-y-6 pt-6"><AiAutomationCard /><AiActivityCard /></CardContent></Card>
+        </TabsContent>
         <TabsContent value="forwarding">
           <Card>
             <CardHeader>
@@ -1117,6 +1123,419 @@ export default function SettingsPage() {
           </div>
         </TabsContent>
       </Tabs>
+    </div>
+  );
+}
+
+type AutomationSettings = {
+  automationEnabled: boolean;
+  simulatedDelivery: boolean;
+  sendingMode: "manual" | "automatic";
+  estimateFollowUpDays: number[];
+  leadFollowUpDays: number[];
+  businessHoursStart: number | null;
+  businessHoursEnd: number | null;
+  dailySendCap: number | null;
+  preferredChannel: "EMAIL" | "SMS" | null;
+};
+
+type ActivityEntry = {
+  id: string;
+  kind: string;
+  detail: string;
+  createdAt: string;
+};
+
+const ACTIVITY_LABELS: Record<string, string> = {
+  DRAFT_CREATED: "Draft created",
+  SIMULATED_SEND: "Simulated send",
+  AWAITING_REVIEW: "Awaiting review",
+  AUTOMATION_PAUSED: "Automation paused",
+  SKIPPED_OPTOUT: "Skipped (opt-out)",
+};
+
+const ACTIVITY_COLORS: Record<string, string> = {
+  DRAFT_CREATED: "bg-purple-100 text-purple-800 border-purple-200",
+  SIMULATED_SEND: "bg-blue-100 text-blue-800 border-blue-200",
+  AWAITING_REVIEW: "bg-amber-100 text-amber-800 border-amber-200",
+  AUTOMATION_PAUSED: "bg-red-100 text-red-800 border-red-200",
+  SKIPPED_OPTOUT: "bg-gray-100 text-gray-800 border-gray-200",
+};
+
+function Toggle({
+  checked,
+  onChange,
+  disabled,
+}: {
+  checked: boolean;
+  onChange?: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onChange}
+      disabled={disabled}
+      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
+        checked ? "bg-primary" : "bg-gray-300"
+      }`}
+    >
+      <span
+        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+          checked ? "translate-x-4" : "translate-x-0.5"
+        }`}
+      />
+    </button>
+  );
+}
+
+function AiAutomationCard() {
+  const { toast } = useToast();
+  const [settings, setSettings] = useState<AutomationSettings | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [running, setRunning] = useState(false);
+
+  useEffect(() => {
+    fetch("/api/settings/automation")
+      .then((r) => (r.ok ? r.json() : null))
+      .then(setSettings)
+      .catch(() => setSettings(null));
+  }, []);
+
+  if (!settings) {
+    return <p className="text-sm text-gray-500">Loading automation settings...</p>;
+  }
+
+  const setDay = (i: number, v: string) => {
+    const days = [...settings.estimateFollowUpDays];
+    days[i] = parseInt(v, 10) || 1;
+    setSettings({ ...settings, estimateFollowUpDays: days });
+  };
+
+  const setLeadDay = (i: number, v: string) => {
+    const days = [...(settings.leadFollowUpDays ?? [])];
+    days[i] = parseInt(v, 10) || 1;
+    setSettings({ ...settings, leadFollowUpDays: days });
+  };
+
+  async function save() {
+    if (!settings) return;
+    setSaving(true);
+    try {
+      const res = await fetch("/api/settings/automation", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(settings),
+      });
+      if (!res.ok) {
+        toast({ title: "Could not save automation settings", variant: "destructive" });
+        return;
+      }
+      setSettings(await res.json());
+      toast({ title: "Automation settings saved" });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function runNow() {
+    setRunning(true);
+    try {
+      const res = await fetch("/api/automation/tick", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        toast({ title: "Automation run failed", variant: "destructive" });
+        return;
+      }
+      if (!data.ran) {
+        toast({ title: "Automation is off", description: "Enable it and save first." });
+      } else {
+        toast({
+          title: "Automation run complete",
+          description: `${data.draftsCreated} drafts created, ${data.simulatedSends} simulated sends, ${data.awaitingReview} awaiting review, ${data.paused} paused, ${data.skippedOptOut} skipped (opt-out).`,
+        });
+      }
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <h3 className="text-sm font-semibold text-gray-900">Estimate follow-up automation</h3>
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-gray-700">Automation enabled (master switch)</p>
+          <p className="text-xs text-gray-500">
+            Creates follow-up drafts at the intervals below.{" "}
+            {settings.sendingMode === "automatic"
+              ? settings.simulatedDelivery ? "Due drafts are logged as simulated, with no real email." : "Due drafts send only when real email delivery has been enabled for your workspace."
+              : "Drafts wait for your approval before sending."}
+          </p>
+        </div>
+        <Toggle
+          checked={settings.automationEnabled}
+          onChange={() =>
+            setSettings({ ...settings, automationEnabled: !settings.automationEnabled })
+          }
+        />
+      </div>
+      <div className="flex items-center gap-3 flex-wrap">
+        <p className="text-sm font-medium text-gray-700">Follow up after (days):</p>
+        {settings.estimateFollowUpDays.map((d, i) => (
+          <Input
+            key={i}
+            type="number"
+            min={1}
+            max={30}
+            value={d}
+            onChange={(e) => setDay(i, e.target.value)}
+            className="w-20"
+          />
+        ))}
+        {settings.estimateFollowUpDays.length < 10 && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              setSettings({
+                ...settings,
+                estimateFollowUpDays: [
+                  ...settings.estimateFollowUpDays,
+                  (settings.estimateFollowUpDays.at(-1) ?? 3) + 4,
+                ],
+              })
+            }
+          >
+            + Add step
+          </Button>
+        )}
+        {settings.estimateFollowUpDays.length > 1 && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              setSettings({
+                ...settings,
+                estimateFollowUpDays: settings.estimateFollowUpDays.slice(0, -1),
+              })
+            }
+          >
+            - Remove last
+          </Button>
+        )}
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-gray-700">Send follow-ups automatically</p>
+          <p className="text-xs text-gray-500">
+            Off (recommended): every follow-up waits for your approval. On: due
+            follow-ups go out on their own. Every stop rule - replies, opt-outs,
+            won/lost, unsubscribes - still applies in both modes.
+            {!settings.automationEnabled && (
+              <span className="block mt-1 font-medium text-amber-700">
+                Automation is paused right now (master switch above is off), so
+                nothing runs in either mode until you re-enable it.
+              </span>
+            )}
+          </p>
+        </div>
+        <Toggle
+          checked={settings.sendingMode === "automatic"}
+          onChange={() =>
+            setSettings({
+              ...settings,
+              sendingMode: settings.sendingMode === "automatic" ? "manual" : "automatic",
+            })
+          }
+        />
+      </div>
+      <div className="border-t pt-4 space-y-2">
+        <p className="text-sm font-semibold text-gray-900">New-lead follow-ups</p>
+        <p className="text-xs text-gray-500">
+          Follow up with leads who have not received an estimate yet. Once you send
+          an estimate, the lead sequence stops and the estimate sequence takes over.
+        </p>
+        <div className="flex items-center gap-3 flex-wrap">
+          <p className="text-sm font-medium text-gray-700">Follow up after (days):</p>
+          {(settings.leadFollowUpDays ?? []).map((d, i) => (
+            <Input
+              key={i}
+              type="number"
+              min={1}
+              max={30}
+              value={d}
+              onChange={(e) => setLeadDay(i, e.target.value)}
+              className="w-20"
+            />
+          ))}
+          {(settings.leadFollowUpDays ?? []).length < 10 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                setSettings({
+                  ...settings,
+                  leadFollowUpDays: [
+                    ...(settings.leadFollowUpDays ?? []),
+                    ((settings.leadFollowUpDays ?? []).at(-1) ?? 0) + 3,
+                  ],
+                })
+              }
+            >
+              + Add step
+            </Button>
+          )}
+          {(settings.leadFollowUpDays ?? []).length > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                setSettings({
+                  ...settings,
+                  leadFollowUpDays: (settings.leadFollowUpDays ?? []).slice(0, -1),
+                })
+              }
+            >
+              - Remove last
+            </Button>
+          )}
+          {(settings.leadFollowUpDays ?? []).length === 0 && (
+            <span className="text-xs text-gray-400">Off - add a step to enable.</span>
+          )}
+        </div>
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-gray-700">Simulated delivery only</p>
+          <p className="text-xs text-gray-500">
+            Approved drafts are marked delivered and logged. No real message is ever sent.
+          </p>
+        </div>
+        <Toggle checked={true} disabled />
+      </div>
+      <div className="border-t pt-4 space-y-4">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-gray-700">Preferred channel</p>
+            <p className="text-xs text-gray-500">
+              Stored preference only - nothing is sent on any channel in this build.
+            </p>
+          </div>
+          <div className="flex gap-2">
+            {(["EMAIL", "SMS"] as const).map((ch) => (
+              <Button
+                key={ch}
+                variant={settings.preferredChannel === ch ? "default" : "outline"}
+                size="sm"
+                onClick={() => setSettings({ ...settings, preferredChannel: ch })}
+              >
+                {ch === "EMAIL" ? "Email" : "SMS"}
+              </Button>
+            ))}
+          </div>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-gray-700">Delivery window (business hours)</p>
+            <p className="text-xs text-gray-500">
+              Local hours in your account timezone. Deliveries outside the window wait. Leave blank for any time.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-sm text-gray-600">
+            <Input
+              type="number" min={0} max={23} placeholder="--"
+              value={settings.businessHoursStart ?? ""}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  businessHoursStart: e.target.value === "" ? null : Math.min(23, Math.max(0, parseInt(e.target.value) || 0)),
+                })
+              }
+              className="w-16"
+            />
+            <span>to</span>
+            <Input
+              type="number" min={0} max={23} placeholder="--"
+              value={settings.businessHoursEnd ?? ""}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  businessHoursEnd: e.target.value === "" ? null : Math.min(23, Math.max(0, parseInt(e.target.value) || 0)),
+                })
+              }
+              className="w-16"
+            />
+          </div>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-gray-700">Daily delivery limit</p>
+            <p className="text-xs text-gray-500">
+              Maximum deliveries per day (currently simulated deliveries only). Leave blank for no limit.
+            </p>
+          </div>
+          <Input
+            type="number" min={1} max={500} placeholder="--"
+            value={settings.dailySendCap ?? ""}
+            onChange={(e) =>
+              setSettings({
+                ...settings,
+                dailySendCap: e.target.value === "" ? null : Math.max(1, parseInt(e.target.value) || 1),
+              })
+            }
+            className="w-20"
+          />
+        </div>
+      </div>
+      <div className="flex items-center gap-2 flex-wrap">
+        <Button onClick={save} disabled={saving}>
+          {saving ? "Saving..." : "Save automation settings"}
+        </Button>
+        <Button variant="outline" onClick={runNow} disabled={running}>
+          {running ? "Running..." : "Run automation now"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function AiActivityCard() {
+  const [entries, setEntries] = useState<ActivityEntry[] | null>(null);
+
+  useEffect(() => {
+    fetch("/api/activity?limit=20")
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setEntries)
+      .catch(() => setEntries([]));
+  }, []);
+
+  return (
+    <div className="space-y-3">
+      <h3 className="text-sm font-semibold text-gray-900">Automation activity</h3>
+      {!entries ? (
+        <p className="text-sm text-gray-500">Loading activity...</p>
+      ) : entries.length === 0 ? (
+        <p className="text-sm text-gray-500">
+          No automation activity yet. Enable automation and run it to see history here.
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {entries.map((e) => (
+            <div key={e.id} className="flex items-start gap-2 text-sm">
+              <Badge className={ACTIVITY_COLORS[e.kind] || "bg-gray-100 text-gray-800 border-gray-200"}>
+                {ACTIVITY_LABELS[e.kind] || e.kind}
+              </Badge>
+              <div className="flex-1">
+                <p className="text-gray-700">{e.detail}</p>
+                <p className="text-xs text-gray-400">
+                  {new Date(e.createdAt).toLocaleString()}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -116,6 +116,7 @@ export async function POST(req: NextRequest) {
       amount: data.amount ?? null,
       expiresAt: data.expiresAt ? new Date(data.expiresAt) : null,
       nextFollowUpAt: threeDaysFromNow,
+      followUpAnchorAt: new Date(),
       notes: data.notes || null,
       status: "SENT",
     },
