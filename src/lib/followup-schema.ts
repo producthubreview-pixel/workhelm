@@ -20,5 +20,6 @@ export const FOLLOWUP_STATUS_LABELS: Record<string, string> = {
 export const FOLLOWUP_STATUS_COLORS: Record<string, string> = {
   OPEN: "bg-blue-100 text-blue-800 border-blue-200",
   COMPLETED: "bg-green-100 text-green-800 border-green-200",
+  CANCELLED: "bg-gray-100 text-gray-700 border-gray-300",
   OVERDUE: "bg-red-100 text-red-800 border-red-200",
 };

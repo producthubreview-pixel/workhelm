@@ -39,19 +39,20 @@ export async function PATCH(
     updateData.lastContactedAt = new Date();
   }
 
-  const updated = await db.lead.update({
-    where: { id },
-    data: updateData,
-  });
-
-  // Terminal leads no longer need follow-up actions. Complete any remaining
-  // open follow-ups so they disappear from Today and the overdue queue.
-  if (parsed.data.status === "WON" || parsed.data.status === "LOST") {
-    await db.followUp.updateMany({
-      where: { leadId: id, userId: session.user.id, status: "OPEN" },
-      data: { status: "COMPLETED", completedAt: new Date() },
-    });
-  }
+  const terminal = parsed.data.status === "WON" || parsed.data.status === "LOST";
+  const [updated] = await db.$transaction([
+    db.lead.update({ where: { id }, data: updateData }),
+    ...(terminal ? [
+      db.followUp.updateMany({
+        where: { leadId: id, userId: session.user.id, status: "OPEN", id: { startsWith: "draftfu_" } },
+        data: { status: "CANCELLED", approvedAt: null, stoppedReason: parsed.data.status },
+      }),
+      db.followUp.updateMany({
+        where: { leadId: id, userId: session.user.id, status: "OPEN", NOT: { id: { startsWith: "draftfu_" } } },
+        data: { status: "COMPLETED", completedAt: new Date() },
+      }),
+    ] : []),
+  ]);
 
   // Job won → send the thank-you template. Email failure must never break the
   // status change response (sendTemplateEmail never throws).

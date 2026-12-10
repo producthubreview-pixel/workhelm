@@ -64,7 +64,28 @@ type EstimateRel = {
 type LeadEstimateRel = Lead & { type: "lead" };
 type EstimateAwaiting = EstimateRel | LeadEstimateRel;
 
+type AutomationNotice = {
+  id: string;
+  kind: string;
+  detail: string;
+  createdAt: string;
+};
+
+const NOTICE_LABELS: Record<string, string> = {
+  REPLY_RECEIVED: "Customer reply",
+  SCHEDULER_STALE: "Scheduler delayed",
+  ACCOUNT_RESTRICTED: "Automatic sending paused",
+  UNSUBSCRIBED: "Unsubscribed",
+  BOUNCE_OPTOUT: "Email bounced",
+  COMPLAINT_OPTOUT: "Marked as spam",
+  SEND_FAILED: "Delivery failed",
+  DRAFT_FAILED: "Draft failed",
+  UNKNOWN_OUTCOME: "Needs review: delivery uncertain",
+  AUTOMATION_RECOVERED: "Automation recovered",
+};
+
 type DashboardData = {
+  automationNotices?: AutomationNotice[];
   newLeads: Lead[];
   followUpsDueToday: FollowUpRel[];
   overdueFollowUps: FollowUpRel[];
@@ -379,6 +400,31 @@ export default function TodayPage() {
             />
           ))}
         </SectionCard>
+
+        {/* ─── Automation Notices (replies, opt-outs, failures) ──────── */}
+        {(data?.automationNotices ?? []).length > 0 && (
+          <SectionCard
+            title="Automation Notices"
+            icon={<AlertTriangle className="h-5 w-5" />}
+            colorClass="border-amber-300"
+            headerColor="text-amber-700"
+            count={data!.automationNotices!.length}
+            viewAllLink="/app/follow-ups?tab=drafts"
+            emptyMessage=""
+          >
+            {data!.automationNotices!.map((n) => (
+              <div key={n.id} className="rounded-lg border border-gray-200 bg-white p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-amber-800 bg-amber-100 rounded px-2 py-0.5">
+                    {NOTICE_LABELS[n.kind] ?? n.kind}
+                  </span>
+                  <span className="text-xs text-gray-400">{formatTime(n.createdAt)}</span>
+                </div>
+                <p className="text-sm text-gray-700 mt-1.5">{n.detail}</p>
+              </div>
+            ))}
+          </SectionCard>
+        )}
 
         {/* ─── Overdue Follow-Ups ──────────────────────────────────── */}
         <SectionCard

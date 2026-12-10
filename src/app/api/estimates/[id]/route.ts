@@ -103,15 +103,27 @@ export async function PUT(
     customerId !== estimate.customerId ||
     leadId !== estimate.leadId;
 
+  // Revise/resend replacement: revising an estimate that is already out the
+  // door (SENT / FOLLOW_UP_DUE) re-anchors its follow-up sequence to now and
+  // replaces its pending automation drafts, so the customer never gets
+  // follow-ups timed off - or written for - the outdated version, and no
+  // duplicates of any step. Completed history rows are kept.
+  const reanchor =
+    meaningfulChange && ["SENT", "FOLLOW_UP_DUE"].includes(estimate.status);
+
   const updated = await db.estimate.update({
     where: { id },
     data: {
       customerId,
       leadId,
       title: data.title,
-      amount: data.amount ?? null,
-      expiresAt: data.expiresAt ? new Date(data.expiresAt) : null,
-      notes: data.notes || null,
+      ...(reanchor ? { followUpAnchorAt: new Date() } : {}),
+      // Update-only-when-present: omitting a nullable field must not erase it.
+      ...("amount" in body ? { amount: data.amount ?? null } : {}),
+      ...("expiresAt" in body
+        ? { expiresAt: data.expiresAt ? new Date(data.expiresAt) : null }
+        : {}),
+      ...("notes" in body ? { notes: data.notes || null } : {}),
     },
     include: {
       customer: { select: { id: true, name: true, email: true } },
@@ -119,6 +131,40 @@ export async function PUT(
       user: { select: { businessName: true } },
     },
   });
+
+  if (reanchor) {
+    // Replace pending automation drafts for this estimate. They are deleted
+    // (never delivered) rather than cancelled-in-place because draft ids are
+    // deterministic per step; removal lets the next automation run recreate
+    // each step fresh from the new anchor. Each removal is audit-logged.
+    const pending = (
+      await db.followUp.findMany({
+        where: {
+          estimateId: id,
+          userId: session.user.id,
+          status: "OPEN",
+          OR: [{ deliveryOutcome: null }, { deliveryOutcome: { notIn: ["IN_FLIGHT", "HANDED_OFF"] } }],
+          id: { startsWith: "draftfu_est_" },
+        },
+        select: { id: true, title: true },
+      })
+    ).filter((f) => /_s\d+(_a\d+)?$/.test(f.id)); // sequenced drafts only
+    for (const fu of pending) {
+      const removed = await db.followUp.deleteMany({ where: { id: fu.id, userId: session.user.id, status: "OPEN", OR: [{ deliveryOutcome: null }, { deliveryOutcome: { notIn: ["IN_FLIGHT", "HANDED_OFF"] } }] } });
+      if (!removed.count) continue;
+      await db.activityLog.create({
+        data: {
+          id: `log_REPLACED_${fu.id}_${Date.now()}`.slice(0, 191),
+          userId: session.user.id,
+          kind: "SEQUENCE_REPLACED",
+          detail: `Replaced pending follow-up draft "${fu.title}" - the estimate was revised and resent, so its sequence restarts from the new version.`,
+          followUpId: fu.id,
+          estimateId: id,
+          leadId: updated.leadId,
+        },
+      });
+    }
+  }
 
   // Email delivery failures must not break the update response.
   if (meaningfulChange) {

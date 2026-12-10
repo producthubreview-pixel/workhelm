@@ -35,6 +35,7 @@ export async function GET() {
     overdueFollowUpsCount,
     estimatesAwaitingCount,
     leadsWithEstimatesCount,
+    automationNotices,
   ] = await Promise.all([
     // New leads not yet contacted
     db.lead.findMany({
@@ -125,6 +126,31 @@ export async function GET() {
     db.lead.count({
       where: { userId, estimatedValue: { not: null }, status: { notIn: ["WON", "LOST"] } },
     }),
+    // Automation notices: replies that stopped a sequence, opt-outs
+    // (unsubscribe / bounce / complaint), failed deliveries - newest first,
+    // last 7 days. Read-only surfacing of the audit trail.
+    db.activityLog.findMany({
+      where: {
+        userId,
+        kind: {
+          in: [
+            "REPLY_RECEIVED",
+            "UNSUBSCRIBED",
+            "BOUNCE_OPTOUT",
+            "COMPLAINT_OPTOUT",
+            "SEND_FAILED",
+            "DRAFT_FAILED",
+            // Uncertain deliveries held for owner review (never auto-resent)
+            // and scheduling recovery events - surfaced, not a new screen.
+            "UNKNOWN_OUTCOME",
+            "AUTOMATION_RECOVERED",
+          ],
+        },
+        createdAt: { gte: new Date(Date.now() - 7 * 86400000) },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 10,
+    }),
   ]);
 
   const estimatesAwaitingResponse = [
@@ -138,6 +164,7 @@ export async function GET() {
     overdueFollowUps,
     estimatesAwaiting: estimatesAwaitingResponse,
     recentActivity,
+    automationNotices,
     counts: {
       newLeads: newLeadsCount,
       followUpsDue: followUpsDueCount,

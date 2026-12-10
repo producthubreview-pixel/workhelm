@@ -40,6 +40,7 @@ type FollowUp = {
   status: string;
   completedAt: string | null;
   notes: string | null;
+  stoppedReason: string | null;
 };
 
 type Estimate = {
@@ -51,6 +52,7 @@ type Estimate = {
   createdAt: string;
   expiresAt: string | null;
   nextFollowUpAt: string | null;
+  jobCompletedAt: string | null;
   notes: string | null;
   customer: {
     id: string;
@@ -71,6 +73,7 @@ type Estimate = {
 const FOLLOWUP_STATUS_COLORS: Record<string, string> = {
   OPEN: "bg-blue-100 text-blue-700",
   COMPLETED: "bg-green-100 text-green-700",
+  CANCELLED: "bg-gray-100 text-gray-600",
   OVERDUE: "bg-red-100 text-red-700",
 };
 
@@ -128,8 +131,9 @@ export default function EstimateDetailPage() {
       body: JSON.stringify({ status: "ACCEPTED" }),
     });
     if (res.ok) {
-      const updated = await res.json();
-      setEstimate((prev) => (prev ? { ...prev, ...updated } : prev));
+      // Full refetch: acceptance stops the related sales follow-ups and
+      // clears the next follow-up date, which the PATCH response omits.
+      await fetchEstimate();
       toast({ title: "Estimate accepted! 🎉" });
     } else {
       toast({ title: "Failed to accept estimate", variant: "destructive" });
@@ -149,13 +153,27 @@ export default function EstimateDetailPage() {
       body: JSON.stringify({ status: "DECLINED", declinedReason: declineReason }),
     });
     if (res.ok) {
-      const updated = await res.json();
-      setEstimate((prev) => (prev ? { ...prev, ...updated } : prev));
+      await fetchEstimate();
       setDeclineOpen(false);
       setDeclineReason("");
       toast({ title: "Estimate declined" });
     } else {
       toast({ title: "Failed to decline estimate", variant: "destructive" });
+    }
+    setActionLoading(false);
+  }
+
+  async function handleCompleteJob() {
+    setActionLoading(true);
+    const res = await fetch(`/api/estimates/${params.id}/complete-job`, { method: "POST" });
+    if (res.ok) {
+      // Full refetch: completion also clears the next follow-up date and
+      // stops the related sales follow-ups, which local patching would miss.
+      await fetchEstimate();
+      toast({ title: "Job marked completed. Remaining sales follow-ups stopped." });
+    } else {
+      const data = await res.json().catch(() => null);
+      toast({ title: data?.error || "Failed to mark job completed", variant: "destructive" });
     }
     setActionLoading(false);
   }
@@ -282,8 +300,13 @@ export default function EstimateDetailPage() {
               </p>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <EstimateStatusBadge status={estimate.status} />
+            {estimate.jobCompletedAt && (
+              <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200">
+                Job completed {formatDate(estimate.jobCompletedAt)}
+              </Badge>
+            )}
           </div>
         </div>
 
@@ -321,6 +344,17 @@ export default function EstimateDetailPage() {
                 <XCircle className="h-4 w-4 mr-1" /> Decline
               </Button>
             </>
+          )}
+          {estimate.status === "ACCEPTED" && !estimate.jobCompletedAt && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleCompleteJob}
+              disabled={actionLoading}
+              className="text-emerald-700 border-emerald-300 hover:bg-emerald-50"
+            >
+              <CheckCircle className="h-4 w-4 mr-1" /> Mark Job Completed
+            </Button>
           )}
           {(estimate.status === "SENT" ||
             estimate.status === "FOLLOW_UP_DUE" ||
@@ -522,7 +556,12 @@ export default function EstimateDetailPage() {
                         FOLLOWUP_STATUS_COLORS[f.status] || "bg-gray-100"
                       }
                     >
-                      {f.status}
+                      {/* A stopped row is history: it was halted by a
+                          decision (accept/decline/completion/reply), not
+                          deleted. */}
+                      {f.status === "CANCELLED" && f.stoppedReason
+                        ? `Stopped (${f.stoppedReason.toLowerCase().replace(/_/g, " ")})`
+                        : f.status}
                     </Badge>
                   </div>
                 ))}

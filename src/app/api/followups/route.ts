@@ -39,7 +39,28 @@ export async function GET(req: NextRequest) {
       estimate: { select: { id: true, title: true } },
     },
   });
-  return NextResponse.json(followUps);
+
+  // Latest delivery failure per row (SEND_FAILED / DRAFT_FAILED audit logs
+  // carry followUpId), so the list can show a Failed badge without a schema
+  // change. Newest log wins.
+  const failureLogs = await db.activityLog.findMany({
+    where: {
+      userId,
+      kind: { in: ["SEND_FAILED", "DRAFT_FAILED"] },
+      followUpId: { in: followUps.map((f) => f.id) },
+    },
+    orderBy: { createdAt: "desc" },
+    select: { followUpId: true, createdAt: true },
+  });
+  const lastFailedAt: Record<string, string> = {};
+  for (const logRow of failureLogs) {
+    if (logRow.followUpId && !lastFailedAt[logRow.followUpId]) {
+      lastFailedAt[logRow.followUpId] = logRow.createdAt.toISOString();
+    }
+  }
+  return NextResponse.json(
+    followUps.map((f) => ({ ...f, lastFailedAt: lastFailedAt[f.id] ?? null }))
+  );
 }
 
 export async function POST(req: NextRequest) {

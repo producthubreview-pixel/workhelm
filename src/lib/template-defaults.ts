@@ -73,6 +73,7 @@ export const CATEGORY_LABELS: Record<MessageTemplateCategory, string> = {
   APPOINTMENT: "Appointment",
   THANK_YOU: "Thank You",
   REVIEW_REQUEST: "Review Request",
+  REACTIVATION: "Reactivation",
 };
 
 export const CATEGORY_ICONS: Record<MessageTemplateCategory, string> = {
@@ -83,6 +84,7 @@ export const CATEGORY_ICONS: Record<MessageTemplateCategory, string> = {
   APPOINTMENT: "📅",
   THANK_YOU: "🙏",
   REVIEW_REQUEST: "⭐",
+  REACTIVATION: "🔄",
 };
 
 export const SAMPLE_DATA: Record<string, string> = {
