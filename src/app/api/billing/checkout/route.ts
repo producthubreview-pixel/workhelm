@@ -189,7 +189,7 @@ export async function POST(req: NextRequest) {
             ...(trialDays ? { trial_period_days: trialDays } : {}),
             metadata: { userId, plan: derivedPlan },
           },
-          success_url: `${baseUrl}/app/settings?billing=success`,
+          success_url: `${baseUrl}/app/settings?billing=success&session_id={CHECKOUT_SESSION_ID}`,
           cancel_url: `${baseUrl}/app/settings?billing=cancelled`,
           metadata: { userId, plan: derivedPlan },
         });

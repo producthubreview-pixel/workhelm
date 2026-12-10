@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { stripe, isStripeConfigured } from "@/lib/stripe";
@@ -18,7 +18,7 @@ function planOf(sub: any): "STARTER" | "PRO" | null {
   return null;
 }
 
-export async function POST() {
+export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -34,6 +34,43 @@ export async function POST() {
   const userId = session.user.id;
 
   try {
+    // Only checkout confirmation uses the query parameter. The existing
+    // body-less manual Sync keeps its original behavior.
+    const sessionId = req.nextUrl.searchParams.get("checkout_session_id");
+    if (sessionId !== null) {
+      const confirm = (confirmed: boolean, trialing = false) =>
+        NextResponse.json({ confirmed, trialing }, { headers: { "Cache-Control": "no-store" } });
+      if (!/^cs_[a-zA-Z0-9_]{1,250}$/.test(sessionId)) return confirm(false);
+      const account = await db.user.findUnique({
+        where: { id: userId },
+        select: { stripeCustomerId: true, stripeSubscriptionId: true, subscriptionStatus: true, plan: true },
+      });
+      if (!account?.stripeCustomerId || !account.stripeSubscriptionId ||
+          (account.subscriptionStatus !== "active" && account.subscriptionStatus !== "trialing")) {
+        return confirm(false);
+      }
+      try {
+        const checkout = await stripe.checkout.sessions.retrieve(sessionId);
+        const customerId = typeof checkout.customer === "string" ? checkout.customer : checkout.customer?.id;
+        const subId = typeof checkout.subscription === "string" ? checkout.subscription : checkout.subscription?.id;
+        if (checkout.id !== sessionId || checkout.mode !== "subscription" || checkout.status !== "complete" ||
+            checkout.metadata?.userId !== userId || customerId !== account.stripeCustomerId ||
+            subId !== account.stripeSubscriptionId) return confirm(false);
+        const subscription = await stripe.subscriptions.retrieve(account.stripeSubscriptionId);
+        const subCustomerId = typeof subscription.customer === "string" ? subscription.customer : subscription.customer?.id;
+        const plan = planOf(subscription);
+        const trialing = subscription.status === "trialing";
+        if (subscription.id !== account.stripeSubscriptionId || subCustomerId !== account.stripeCustomerId ||
+            !plan || plan !== account.plan || subscription.status !== account.subscriptionStatus ||
+            subscription.cancel_at_period_end ||
+            (checkout.payment_status !== "paid" && checkout.payment_status !== "no_payment_required")) return confirm(false);
+        return confirm(true, trialing);
+      } catch (err: any) {
+        if (err?.code === "resource_missing") return confirm(false);
+        throw err;
+      }
+    }
+
     const first = await db.user.findUnique({
       where: { id: userId },
       select: { stripeCustomerId: true, stripeSubscriptionId: true },

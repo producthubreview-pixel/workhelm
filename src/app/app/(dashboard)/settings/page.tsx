@@ -187,16 +187,55 @@ export default function SettingsPage() {
     fetchHistory();
   }, [fetchData, fetchHistory]);
 
-  // Handle billing success/cancelled from Stripe redirect
+  // A checkout redirect without a matching verified session cannot show success.
+  const billingResult = searchParams.get("billing");
+  const checkoutSessionId = searchParams.get("session_id");
   useEffect(() => {
-    const billing = searchParams.get("billing");
-    if (billing === "success") {
-      toast({ title: "Subscription activated!", description: "Your payment was successful." });
-      fetchData();
-    } else if (billing === "cancelled") {
+    if (billingResult === "cancelled") {
       toast({ title: "Checkout cancelled", description: "You can subscribe anytime.", variant: "destructive" });
+      return;
     }
-  }, [searchParams, toast, fetchData]);
+    if (billingResult !== "success") return;
+
+    const showUnconfirmed = () => toast({
+      title: "Subscription not confirmed yet",
+      description: "Use Sync on the Billing tab to refresh your status.",
+    });
+    if (!checkoutSessionId) {
+      showUnconfirmed();
+      return;
+    }
+
+    let cancelled = false;
+    const controller = new AbortController();
+    const poll = async () => {
+      for (let attempt = 0; attempt < 15 && !cancelled; attempt += 1) {
+        try {
+          const query = new URLSearchParams({ checkout_session_id: checkoutSessionId });
+          const res = await fetch(`/api/billing/sync?${query}`, { method: "POST", signal: controller.signal });
+          const result = res.ok ? await res.json() : null;
+          if (cancelled) return;
+          if (result?.confirmed === true) {
+            toast(result.trialing
+              ? { title: "Trial started!", description: "Your subscription is confirmed." }
+              : { title: "Subscription activated!", description: "Your subscription is confirmed." });
+            void fetchData();
+            return;
+          }
+          if (res.status === 401) break;
+        } catch {
+          if (cancelled) return;
+        }
+        if (attempt < 14) await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+      if (!cancelled) showUnconfirmed();
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [billingResult, checkoutSessionId, toast, fetchData]);
 
   // Save profile
   const onProfileSubmit = async (values: ProfileFormValues) => {
