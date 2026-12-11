@@ -955,7 +955,18 @@ export async function runAutomationTick(
       }
       const recipientEmail = fuCustomer?.email ?? fuLead?.email ?? null;
       const replyDomain = process.env.INBOUND_REPLY_DOMAIN?.trim();
-      if (!isMockProviderEnabled() && (!replyDomain || !fu.replyToken)) {
+      const provider = process.env.INBOUND_REPLY_PROVIDER;
+      const postmark = provider === "postmark";
+      const postmarkMailbox = process.env.POSTMARK_INBOUND_MAILBOX?.trim().toLowerCase();
+      const canRouteIsolated = !!process.env.INBOUND_REPLY_TEST_USER_IDS?.split(",").map(id => id.trim()).includes(userId);
+      const validPostmarkMailbox = canRouteIsolated && /^[a-f0-9]{32}$/.test(postmarkMailbox ?? "") &&
+        /^[a-zA-Z0-9_-]{32,128}$/.test(process.env.POSTMARK_INBOUND_HOOK_SECRET ?? "");
+      const explicitResendReady = canRouteIsolated && !!process.env.RESEND_INBOUND_API_KEY?.trim() && !!process.env.RESEND_INBOUND_WEBHOOK_SECRET?.trim();
+      const validResendRoute = !provider || (provider === "resend" && explicitResendReady);
+      const replyAddress = fu.replyToken && (postmark
+        ? (validPostmarkMailbox ? `${postmarkMailbox}+${fu.replyToken}@inbound.postmarkapp.com` : null)
+        : (validResendRoute && replyDomain ? `reply+${fu.replyToken}@${replyDomain}` : null));
+      if (!isMockProviderEnabled() && !replyAddress) {
         await releaseLease();
         if (capClaimed) await refundDailyCapClaim(userId, currentDateInTz(now, tz));
         await log(userId, "SEND_SKIPPED", "Follow-up sending requires a reply route and reply token.", { followUpId: fu.id });
@@ -1061,7 +1072,7 @@ export async function runAutomationTick(
         to: recipientEmail,
         subject: draftContent.subject,
         body: draftContent.body,
-        replyTo: fu.replyToken ? `reply+${fu.replyToken}@${replyDomain || "example.invalid"}` : undefined,
+        replyTo: replyAddress || undefined,
         unsubscribeUrl: unsubTarget ? generateUnsubscribeUrl(unsubTarget) : undefined,
         idempotencyKey: `followup/${fu.id}`,
       });

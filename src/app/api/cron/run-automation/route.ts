@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { timingSafeEqual, randomUUID } from "crypto";
 import { db } from "@/lib/db";
 import { runAutomationTick } from "@/lib/automation";
+import { purgeExpiredInboundReplies } from "@/lib/inbound-reply-forward";
 
 // Scheduler ENTRY POINT - preparation only, FAIL CLOSED by default.
 //
@@ -91,6 +92,7 @@ async function handle(req: Request) {
   const recoveredInterrupted = prior?.busy === true;
   const recoveredLegacy = recoveredInterrupted && prior?.claimedAt == null;
   try {
+    await purgeExpiredInboundReplies();
     const enabled = await db.automationSetting.findMany({
       where: { automationEnabled: true },
       select: { userId: true },

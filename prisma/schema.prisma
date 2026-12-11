@@ -321,3 +321,25 @@ model UsageCounter {
 
   @@id([userId, day])
 }
+
+// Durable receipt plus short-lived notification payload for isolated inbound replies.
+model InboundReplyForward {
+  id             String    @id
+  userId         String
+  followUpId     String
+  estimateId     String?
+  leadId         String?
+  cancelledCount Int
+  recipient      String?
+  subject        String?
+  body           String?
+  state          String    @default("PENDING")
+  claimToken     String?
+  leaseUntil     DateTime?
+  attempts       Int       @default(0)
+  deadline       DateTime
+  createdAt      DateTime  @default(now())
+  providerId     String?
+
+  @@index([state, deadline])
+}
