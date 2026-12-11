@@ -39,6 +39,20 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const body = await req.json().catch(() => null);
+  // Check collection size before Zod walks the individual values.
+  const boundedArrays = ["estimateFollowUpDays", "leadFollowUpDays"] as const;
+  const fieldErrors: Partial<Record<(typeof boundedArrays)[number], string[]>> = {};
+  for (const field of boundedArrays) {
+    if (Array.isArray(body?.[field]) && body[field].length > 10) {
+      fieldErrors[field] = ["Array must contain at most 10 element(s)"];
+    }
+  }
+  if (Object.keys(fieldErrors).length) {
+    return NextResponse.json(
+      { error: "Validation failed", details: { formErrors: [], fieldErrors } },
+      { status: 400 }
+    );
+  }
   const parsed = automationSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
