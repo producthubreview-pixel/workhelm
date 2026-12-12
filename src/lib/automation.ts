@@ -715,6 +715,7 @@ export async function runAutomationTick(
       ],
     },
   });
+  (res as unknown as Record<string, unknown>).diagDue = dueDrafts.length;
   for (const fu of dueDrafts) {
     // Execution-time stop guards, re-checked at delivery time so a contact who
     // opted out or an estimate that closed AFTER approval is never delivered.
