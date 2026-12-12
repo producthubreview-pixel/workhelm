@@ -716,7 +716,11 @@ export async function runAutomationTick(
     },
   });
   (res as unknown as Record<string, unknown>).diagDue = dueDrafts.length;
+  (res as unknown as Record<string, unknown>).diagAuto = autoMode;
+  (res as unknown as Record<string, unknown>).diagTrace = [];
   for (const fu of dueDrafts) {
+    const __T: unknown[] = []; ((res as unknown as Record<string, unknown>).diagTrace as unknown[][]).push(__T as unknown[]);
+    __T.push("enter", fu.id, "status="+fu.status, "outcome="+fu.deliveryOutcome, "appr="+!!fu.approvedAt, "held="+(!fu.approvedAt && (fu.notes ?? "").includes("[CANCELLED")), "cat="+fu.templateCategory);
     // Execution-time stop guards, re-checked at delivery time so a contact who
     // opted out or an estimate that closed AFTER approval is never delivered.
     const [fuLead, fuCustomer, fuEstimate] = await Promise.all([
@@ -736,6 +740,7 @@ export async function runAutomationTick(
         ? db.estimate.findUnique({ where: { id: fu.estimateId, userId }, select: { status: true } })
         : null,
     ]);
+    __T.push("lookups", "lead="+!!fuLead, "cust="+!!fuCustomer, "est="+!!fuEstimate, "estStatus="+(fuEstimate?fuEstimate.status:"n/a"));
     if ((fu.leadId && !fuLead) || (fu.customerId && !fuCustomer) || (fu.estimateId && !fuEstimate)) continue;
     if (fuLead && ["WON", "LOST"].includes(fuLead.status) && fu.templateCategory !== "REVIEW_REQUEST") continue;
     if (fuLead?.optedOut || fuCustomer?.optedOut) {
@@ -783,6 +788,7 @@ export async function runAutomationTick(
     // held even in automatic mode - an owner hold always wins.
     const isAutomationDraft = fu.id.startsWith("draftfu_");
     const heldByOwner = !fu.approvedAt && (fu.notes ?? "").includes("[CANCELLED");
+    __T.push("pre-review", "autoMode="+autoMode, "isAuto="+isAutomationDraft);
     if (!fu.approvedAt && (!autoMode || !isAutomationDraft || heldByOwner)) {
       await log(
         userId,
@@ -891,7 +897,9 @@ export async function runAutomationTick(
         },
         data: { deliveryOutcome: "IN_FLIGHT", dispatchStartedAt: leasedAt },
       });
-      if (lease.count === 0) continue;
+      __T.push("pre-lease");
+      if (lease.count === 0) { __T.push("LEASE_ZERO"); continue; }
+      __T.push("lease_ok", lease.count);
       // Reclaim accounting: this draft was selected with a stale pre-handoff
       // lease (a previous worker died before the provider call - never
       // dispatched), so this tick is recovering it, not resending it.
