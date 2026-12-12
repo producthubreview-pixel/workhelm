@@ -792,7 +792,10 @@ export async function runAutomationTick(
       res.awaitingReview++;
       continue;
     }
-    if (!settings.simulatedDelivery && (process.env.FOLLOWUP_REAL_EMAIL_ENABLED !== "true" || !isOutboundEmailEnabled()) && !isMockProviderEnabled()) {
+    // Shared transactional mail must not turn a simulated follow-up into a real send.
+    const mayDispatchRealFollowUp = !settings.simulatedDelivery &&
+      (isMockProviderEnabled() || (process.env.FOLLOWUP_REAL_EMAIL_ENABLED === "true" && isOutboundEmailEnabled()));
+    if (!settings.simulatedDelivery && !mayDispatchRealFollowUp) {
       continue;
     }
     // Execution-time feature gates, re-checked at delivery: switching a
@@ -844,12 +847,9 @@ export async function runAutomationTick(
         continue;
       }
     }
-    // Real delivery, private test only: active only when outbound email is
-    // enabled in the environment. sendEmail is fail-closed to the configured
-    // EMAIL_TEST_RECIPIENT, so no customer address can receive mail from this
-    // environment. Content is the owner's approved draft text (notes), never
-    // the raw template. Every stop guard above still applies.
-    if (isOutboundEmailEnabled() || isMockProviderEnabled()) {
+    // Only explicitly enabled, non-simulated delivery may reach a provider.
+    // Content remains the approved draft text and all stop guards still apply.
+    if (mayDispatchRealFollowUp) {
       // In-flight lease: atomically marks the draft as being dispatched so a
       // concurrent worker (multi-instance cron) cannot dispatch the same
       // draft twice - without it, two workers that both pass the guards
