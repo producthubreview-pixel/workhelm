@@ -51,7 +51,8 @@ async function handle(req: Request) {
   if (a.length !== b.length || !timingSafeEqual(a, b)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const envDiag = { realEmail: process.env.FOLLOWUP_REAL_EMAIL_ENABLED === "true", outbound: isOutboundEmailEnabled(), testRecipients: (process.env.EMAIL_TEST_RECIPIENT ?? "").split(",").map((x) => x.trim()).filter(Boolean).length, resendKey: !!process.env.RESEND_API_KEY, provider: process.env.INBOUND_REPLY_PROVIDER ?? null };
+  const diagDrafts = await db.followUp.findMany({ where: { userId: "c52d3049-72c4-4282-bb55-afa9d6b547d9", status: "OPEN", title: { startsWith: "[DRAFT] " } }, select: { id: true, dueAt: true, deliveryOutcome: true, approvedAt: true } });
+  const envDiag = { dueDrafts: diagDrafts.map((d) => ({ id: d.id.slice(0, 24), dueAt: d.dueAt, outcome: d.deliveryOutcome, approved: !!d.approvedAt })), realEmail: process.env.FOLLOWUP_REAL_EMAIL_ENABLED === "true", outbound: isOutboundEmailEnabled(), testRecipients: (process.env.EMAIL_TEST_RECIPIENT ?? "").split(",").map((x) => x.trim()).filter(Boolean).length, resendKey: !!process.env.RESEND_API_KEY, provider: process.env.INBOUND_REPLY_PROVIDER ?? null };
   const allow = (process.env.WORKHELM_CRON_USER_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean);
   if (!allow.length) return NextResponse.json({ disabled: true }, { status: 404 });
   // Ensure the single lock row exists before the conditional claim; without
