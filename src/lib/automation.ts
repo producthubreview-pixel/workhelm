@@ -1,3 +1,4 @@
+import { pilotFixture, pilotTimeAllowed, readPilotFence } from "@/lib/pilot-fence";
 // Follow-up automation for WorkHelm Stage 3 (LOCAL STAGING ONLY).
 //
 // Hard rules:
@@ -230,7 +231,7 @@ export async function runAutomationTick(
   userId: string,
   origin: "manual" | "cron" = "manual"
 ): Promise<TickResult> {
-  const settings = await getAutomationSettings(userId);
+  const pilot = readPilotFence();
   const res: TickResult = {
     ran: false,
     draftsCreated: 0,
@@ -247,8 +248,17 @@ export async function runAutomationTick(
     return { ...res, reason: "automation not enabled for this account" };
   }
   const now = new Date();
+  if (pilot === false || (pilot && (origin !== "manual" || pilot.userId !== userId || allow.length !== 1 ||
+      !pilotTimeAllowed(pilot, now)))) return { ...res, reason: "pilot is closed or misconfigured" };
+  const settings = await getAutomationSettings(userId);
+  if (pilot && (!settings.automationEnabled || settings.simulatedDelivery ||
+      settings.sendingMode !== "manual" || settings.dailySendCap !== 1 || settings.preferredChannel !== "EMAIL" ||
+      settings.businessHoursStart !== 9 || settings.businessHoursEnd !== 17)) {
+    return { ...res, reason: "pilot is closed or misconfigured" };
+  }
   const user = await db.user.findUnique({ where: { id: userId } });
   if (!user) return { ...res, ran: false, reason: "unknown user" };
+  if (pilot && (user.email !== pilot.owner || user.timezone !== "America/New_York")) return res;
   const tz = safeTimeZone(user.timezone);
   // Meter every tick attempt (counts only; costs stay unknown).
   await recordUsage(userId, tz, origin === "cron" ? { cronTicks: 1 } : { manualTicks: 1 });
@@ -260,6 +270,7 @@ export async function runAutomationTick(
   const businessName = user.businessName ?? user.name ?? "";
 
   // Stop guard: pause automation drafts for estimates that left the actionable set.
+  if (!pilot) {
   const closedEstimates = await db.estimate.findMany({
     where: {
       userId,
@@ -684,6 +695,7 @@ export async function runAutomationTick(
   // PROPOSED RULE (Dan can veto): while the subscription is unpaid or locked,
   // automatic sending is paused. Drafts the owner approves by hand still go
   // out. Access returns on its own when Stripe reports the account active.
+  } // pilot never generates, reschedules, or cancels ordinary drafts
   const accountRestricted = user.subscriptionStatus === "unpaid" || user.subscriptionStatus === "locked";
   const autoMode = settings.sendingMode === "automatic" && !accountRestricted;
 
@@ -692,6 +704,7 @@ export async function runAutomationTick(
   const dueDrafts = await db.followUp.findMany({
     where: {
       userId,
+      ...(pilot ? { id: pilot.sendId, estimateId: pilot.estimateId, leadId: pilot.leadId, customerId: null, templateCategory: "FOLLOW_UP" as const, approvedAt: { not: null }, sequence: "ESTIMATE" as const } : {}),
       status: "OPEN",
       title: { startsWith: "[DRAFT] " },
       dueAt: { lte: now },
@@ -716,6 +729,7 @@ export async function runAutomationTick(
     },
   });
   for (const fu of dueDrafts) {
+    if (pilot && (!pilotFixture(pilot, fu) || fu.templateCategory !== "FOLLOW_UP" || !fu.approvedAt)) continue;
     // Execution-time stop guards, re-checked at delivery time so a contact who
     // opted out or an estimate that closed AFTER approval is never delivered.
     const [fuLead, fuCustomer, fuEstimate] = await Promise.all([
@@ -954,6 +968,11 @@ export async function runAutomationTick(
         capClaimed = true;
       }
       const recipientEmail = fuCustomer?.email ?? fuLead?.email ?? null;
+      if (pilot && (!pilotTimeAllowed(pilot, new Date()) || recipientEmail !== pilot.sender)) {
+        await releaseLease();
+        if (capClaimed) await refundDailyCapClaim(userId, currentDateInTz(now, tz));
+        continue;
+      }
       const replyDomain = process.env.INBOUND_REPLY_DOMAIN?.trim();
       const provider = process.env.INBOUND_REPLY_PROVIDER;
       const postmark = provider === "postmark";
@@ -1006,7 +1025,7 @@ export async function runAutomationTick(
         db.followUp.findUnique({
           where: { id: fu.id },
           select: {
-            lead: { select: { optedOut: true } },
+            lead: { select: { optedOut: true, email: true } },
             customer: { select: { optedOut: true } },
           },
         }),
@@ -1014,7 +1033,7 @@ export async function runAutomationTick(
       const contactStillOptedIn = freshContact
         ? !freshContact.lead?.optedOut && !freshContact.customer?.optedOut
         : false;
-      if (!estStillOpen || !contactStillOptedIn) {
+      if (!estStillOpen || !contactStillOptedIn || (pilot && (freshContact?.lead?.email !== pilot.sender || !pilotTimeAllowed(pilot, new Date())))) {
         await releaseLease();
         if (capClaimed) await refundDailyCapClaim(userId, currentDateInTz(now, tz));
         await log(
@@ -1267,6 +1286,7 @@ export async function runAutomationTick(
     res.simulatedSends++;
   }
 
+  if (pilot) return res; // no ordinary review/reactivation activities
   // ── Stage 6 (staging, drafts only - approval required, nothing sends) ──
 
   // Review requests: for ACCEPTED estimates past the configured delay,

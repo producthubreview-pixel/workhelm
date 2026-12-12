@@ -1,3 +1,4 @@
+import { pilotFixture, pilotTimeAllowed, readPilotFence } from "@/lib/pilot-fence";
 // Reply handling supports a dedicated receiving-only Resend account or a
 // Postmark inbox. Legacy signed events remain opt-in on a separate secret.
 // A verified isolated reply transaction stops one sequence and persists a
@@ -72,6 +73,7 @@ function addressList(v: unknown): string[] {
 }
 
 export async function POST(req: NextRequest) {
+  const pilot = readPilotFence();
   const isolatedKey = process.env.RESEND_INBOUND_API_KEY?.trim();
   const isolatedSecret = process.env.RESEND_INBOUND_WEBHOOK_SECRET?.trim();
   const provider = process.env.INBOUND_REPLY_PROVIDER;
@@ -83,6 +85,9 @@ export async function POST(req: NextRequest) {
   const secret = isolated ? isolatedSecret : process.env.RESEND_WEBHOOK_SECRET;
   const domain = process.env.INBOUND_REPLY_DOMAIN?.trim().toLowerCase();
   const allowedUsers = new Set((process.env.INBOUND_REPLY_TEST_USER_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean));
+  if (pilot === false || (pilot && (provider !== "resend" || allowedUsers.size !== 1 || !allowedUsers.has(pilot.userId)))) {
+    return NextResponse.json({ disabled: true }, { status: 503 });
+  }
   const postmarkConfig = postmark ? postmarkReplyConfig() : null;
   if (isolated && (!allowedUsers.size || (postmark ? !postmarkConfig : (!isolatedKey || !isolatedSecret || !domain)))) {
     return NextResponse.json({ disabled: true, message: "Isolated inbound email is not fully configured." }, { status: 503 });
@@ -188,7 +193,7 @@ export async function POST(req: NextRequest) {
     const followUp = await db.followUp.findUnique({
       where: { replyToken: token },
       select: {
-        id: true, userId: true, estimateId: true, leadId: true, sequence: true, title: true,
+        id: true, userId: true, estimateId: true, leadId: true, customerId: true, sequence: true, title: true,
         deliveryOutcome: true, deliveredEmail: true,
         lead: { select: { email: true } },
         customer: { select: { email: true } },
@@ -206,6 +211,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, matched: false });
     }
 
+    if (pilot && (!pilotTimeAllowed(pilot, new Date()) || !pilotFixture(pilot, followUp) || followUp.deliveredEmail !== pilot.sender)) {
+      return NextResponse.json({ ok: true, matched: false });
+    }
     // Sender check: the reply token proves the sender saw a delivered email,
     // but tokens can travel with forwarded mail. The sender's address must
     // match the contact the follow-up was for; a mismatch stops nothing and
@@ -277,9 +285,9 @@ export async function POST(req: NextRequest) {
         where: {
           userId: matched.userId,
           status: "OPEN",
-          id: { not: matched.id },
+          id: pilot ? pilot.pendingId : { not: matched.id },
           ...(isEstimateSeq
-            ? { estimateId: matched.estimateId }
+            ? { estimateId: matched.estimateId, ...(pilot ? { leadId: pilot.leadId, customerId: null, sequence: "ESTIMATE" as const } : {}) }
             : { leadId: matched.leadId, estimateId: null }),
         },
         data: {
@@ -291,10 +299,17 @@ export async function POST(req: NextRequest) {
     }
     if (inboundEventKey) {
       const existing = await db.user.findUnique({ where: { id: followUp.userId }, select: { email: true } });
+      if (pilot && existing?.email !== pilot.owner) return NextResponse.json({ ok: true, matched: false });
       const recipient = canForwardInbound() ? existing?.email ?? null : null;
       let cancelledCount = 0;
       try {
         await db.$transaction(async (tx) => {
+          if (pilot) {
+            // Serialize distinct provider events for this one fixture. Keep the
+            // ordinary per-event idempotency behavior outside the pilot.
+            await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${pilot.sendId}, 0))`;
+            if (await tx.inboundReplyForward.findFirst({ where: { userId: pilot.userId, followUpId: pilot.sendId }, select: { id: true } })) return;
+          }
           const row = await tx.inboundReplyForward.create({ data: {
             id: inboundEventKey, userId: followUp.userId, followUpId: followUp.id,
             estimateId: followUp.estimateId, leadId: followUp.leadId, cancelledCount: 0,
@@ -314,6 +329,9 @@ export async function POST(req: NextRequest) {
           return resume(inboundEventKey, true);
         }
         throw err;
+      }
+      if (pilot && !await db.inboundReplyForward.findUnique({ where: { id: inboundEventKey }, select: { id: true } })) {
+        return NextResponse.json({ ok: true, matched: true, duplicate: true, forwarded: false });
       }
       const dispatch = await forwardInboundReply(inboundEventKey);
       return NextResponse.json({ ok: !dispatch.retry, matched: true, cancelled: cancelledCount, forwarded: dispatch.forwarded },

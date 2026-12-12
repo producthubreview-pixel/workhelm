@@ -1,3 +1,4 @@
+import { pilotTimeAllowed, readPilotFence } from "@/lib/pilot-fence";
 import { randomUUID } from "crypto";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
@@ -50,6 +51,9 @@ export async function forwardInboundReply(id: string, now: () => Date = () => ne
   const row = await db.inboundReplyForward.findUnique({ where: { id } });
   if (!row) return { retry: false, forwarded: false, missing: true };
   if (row.state !== "PENDING") return { retry: false, forwarded: row.state === "SENT" };
+  const pilot = readPilotFence();
+  if (pilot === false || (pilot && (row.userId !== pilot.userId || row.followUpId !== pilot.sendId ||
+      row.estimateId !== pilot.estimateId || row.recipient !== pilot.owner))) return { retry: false, forwarded: false };
   const start = now();
   const claimToken = randomUUID();
   const claim = await db.inboundReplyForward.updateMany({
@@ -59,7 +63,7 @@ export async function forwardInboundReply(id: string, now: () => Date = () => ne
   if (claim.count !== 1) return { retry: true, forwarded: false };
   const current = await db.inboundReplyForward.findUniqueOrThrow({ where: { id } });
   const owner = await db.user.findUnique({ where: { id: current.userId }, select: { email: true } });
-  if (!canForwardInbound() || !current.recipient || current.recipient !== owner?.email || !current.subject || current.body == null ||
+  if ((pilot && !pilotTimeAllowed(pilot, now())) || !canForwardInbound() || !current.recipient || current.recipient !== owner?.email || !current.subject || current.body == null ||
       current.attempts >= MAX_ATTEMPTS || current.deadline <= now()) {
     return { retry: !(await finish(id, claimToken, "HELD")), forwarded: false };
   }
