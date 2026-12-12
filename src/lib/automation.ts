@@ -1077,6 +1077,7 @@ export async function runAutomationTick(
       // One stable provider idempotency key per draft (Resend dedupes
       // retries with the same key and payload for 24h), so even a reviewed,
       // manual replay of this dispatch cannot create a second message.
+      __T.push("pre-send", "reply="+(replyAddress?"set":"NULL"), "rcpt="+(recipientEmail?"set":"NULL"));
       const sent = await sendEmailWithId({
         to: recipientEmail,
         subject: draftContent.subject,
@@ -1085,6 +1086,7 @@ export async function runAutomationTick(
         unsubscribeUrl: unsubTarget ? generateUnsubscribeUrl(unsubTarget) : undefined,
         idempotencyKey: `followup/${fu.id}`,
       });
+      __T.push("sent", "ok="+sent.ok, "outcome="+sent.outcome, "err="+(sent.errorClass ?? ""));
       if (!sent.ok) {
         if (sent.outcome === "UNKNOWN") {
           // Uncertain send status: the provider may or may not have accepted
