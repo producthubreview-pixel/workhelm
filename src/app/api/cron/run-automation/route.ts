@@ -4,35 +4,15 @@ import { db } from "@/lib/db";
 import { runAutomationTick } from "@/lib/automation";
 import { purgeExpiredInboundReplies } from "@/lib/inbound-reply-forward";
 
-// Scheduler ENTRY POINT - preparation only, FAIL CLOSED by default.
-//
-// This route does nothing unless BOTH hold:
-//   1. WORKHELM_CRON_SECRET is set in the environment (owner decision), and
-//   2. the request carries "Authorization: Bearer <the same value>".
-// Without the secret configured it returns 404 disabled. No scheduler is
-// registered anywhere in this build - no vercel.json cron, no external cron -
-// so nothing calls this route until the owner provisions one. Activating a
-// scheduler is a separate owner decision, not part of this groundwork.
-//
-// Even when reached, runAutomationTick only creates drafts and records
-// SIMULATED deliveries (status stamps + audit entries). No real message is
-// ever composed or sent; real delivery does not exist in this build. The
-// tick's opt-out, business-hours, atomic daily-cap, approval, and dedupe
-// guards are shared with the manual path and apply unchanged.
-//
-// Concurrency: a single SchedulerLock row (conditional busy claim, same
-// pattern as the demo-scenario mutex) makes overlapping authorized
-// invocations fail fast with 409 instead of running ticks twice. One
-// tenant's tick failure is caught and reported per-tenant; the remaining
-// tenants still run.
+// Scheduled and manual requests share one at-most-once UTC-hour claim.
+// Keep the claim timestamp after finishing, even on failure. A retry in the
+// same hour is a no-op; the next hour reconciles current work, not old runs.
 const LOCK_ID = "cron-run-automation";
-// A claimed lock older than this is treated as STALE (the claiming run was
-// interrupted or is abnormally slow - healthy ticks hold it for seconds).
-// Stale is not proof of death; the row-level lease CAS + generation fencing
-// in automation.ts is the dispatch guard if the old worker is merely slow.
-// Kept below the 15-minute scheduler interval so the NEXT scheduled run
-// recovers; if the scheduler itself stops firing, nothing here detects it.
+// Use a shorter function limit than the stale takeover window so the next
+// hour can recover an abandoned lock without overlapping a live invocation.
+export const maxDuration = 300;
 const STALE_LOCK_MS = 10 * 60 * 1000;
+const UTC_HOUR_MS = 60 * 60 * 1000;
 
 async function handle(req: Request) {
   if (process.env.FOLLOWUP_AUTOSEND_ENABLED !== "true") return NextResponse.json({ disabled: true }, { status: 404 });
@@ -52,6 +32,8 @@ async function handle(req: Request) {
   }
   const allow = (process.env.WORKHELM_CRON_USER_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean);
   if (!allow.length) return NextResponse.json({ disabled: true }, { status: 404 });
+  const now = new Date();
+  const slotStart = new Date(Math.floor(now.getTime() / UTC_HOUR_MS) * UTC_HOUR_MS);
   // Ensure the single lock row exists before the conditional claim; without
   // this upsert a missing row makes updateMany match 0 rows and the route
   // would report a false 409 RUN_IN_PROGRESS forever.
@@ -69,19 +51,22 @@ async function handle(req: Request) {
   const claimed = await db.schedulerLock.updateMany({
     where: {
       id: LOCK_ID,
-      OR: [
-        { busy: false },
-        // Stale takeover: the previous claim is older than any healthy run.
-        { busy: true, claimedAt: { lt: new Date(Date.now() - STALE_LOCK_MS) } },
-        // Legacy: a busy lock with no claim timestamp predates token-based
-        // locking. Recoverable: it is a crash remnant, or a rolling-deploy
-        // edge that the row-level fencing still guards.
-        { busy: true, claimedAt: null },
+      AND: [
+        { OR: [{ claimedAt: null }, { claimedAt: { lt: slotStart } }] },
+        { OR: [
+          { busy: false },
+          { claimedAt: null },
+          { claimedAt: { lt: new Date(now.getTime() - STALE_LOCK_MS) } },
+        ] },
       ],
     },
-    data: { busy: true, claimedAt: new Date(), claimToken },
+    data: { busy: true, claimedAt: now, claimToken },
   });
   if (claimed.count === 0) {
+    const current = await db.schedulerLock.findUnique({ where: { id: LOCK_ID } });
+    if (current?.claimedAt && current.claimedAt >= slotStart) {
+      return NextResponse.json({ ran: false, duplicate: true, slot: slotStart.toISOString() });
+    }
     return NextResponse.json(
       { error: "A scheduled run is already in progress.", code: "RUN_IN_PROGRESS" },
       { status: 409 }
@@ -91,6 +76,7 @@ async function handle(req: Request) {
   // interrupted (or abnormally slow). Surface it per tenant after the tick.
   const recoveredInterrupted = prior?.busy === true;
   const recoveredLegacy = recoveredInterrupted && prior?.claimedAt == null;
+  let outcome: "failed" | "zero_eligible" | "processed" = "failed";
   try {
     await purgeExpiredInboundReplies();
     const enabled = await db.automationSetting.findMany({
@@ -133,12 +119,18 @@ async function handle(req: Request) {
         });
       }
     }
-    return NextResponse.json({ ran: true, tenants: results.length, results });
+    const succeeded = results.every((r) => r.ran);
+    if (succeeded) outcome = results.length ? "processed" : "zero_eligible";
+    return NextResponse.json(
+      { ran: true, ok: succeeded, outcome, slot: slotStart.toISOString(), tenants: results.length, results },
+      { status: succeeded ? 200 : 503 },
+    );
   } finally {
     // Token-fenced release: only the current claim owner releases the lock.
     await db.schedulerLock.updateMany({
       where: { id: LOCK_ID, claimToken },
-      data: { busy: false, claimedAt: null, claimToken: null, lastFinishedAt: new Date() },
+      // When idle this column holds a fixed outcome, never an active UUID.
+      data: { busy: false, claimToken: outcome, ...(outcome !== "failed" ? { lastFinishedAt: new Date() } : {}) },
     });
   }
 }

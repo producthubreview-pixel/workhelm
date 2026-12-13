@@ -1,5 +1,5 @@
-// Scheduler runs every 15 minutes; three missed runs (45 min) counts as stale.
-export const SCHEDULER_STALE_MINUTES = 120;
+// For hourly scheduling, allow 10 minutes after the next expected hour.
+export const SCHEDULER_STALE_MINUTES = 70;
 
 export function schedulerHealth(lastFinishedAt: Date | null, now: Date): { ok: boolean; ageMinutes: number | null } {
   if (!lastFinishedAt) return { ok: false, ageMinutes: null };

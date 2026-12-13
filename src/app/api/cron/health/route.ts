@@ -16,9 +16,20 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const row = await db.schedulerLock.findUnique({ where: { id: "cron-run-automation" } });
-  const h = schedulerHealth(row?.lastFinishedAt ?? null, new Date());
+  const now = new Date();
+  const h = schedulerHealth(row?.lastFinishedAt ?? null, now);
+  const recentAttempt = schedulerHealth(row?.claimedAt ?? null, now).ok;
+  // Read the persisted outcome only when idle; an active token is a UUID.
+  const finishedOutcome = !row?.busy ? row?.claimToken : null;
+  const state = finishedOutcome === "failed" && recentAttempt ? "failed"
+    : !h.ok ? "missed"
+    : row?.busy ? "running"
+    : finishedOutcome === "zero_eligible" ? "zero_eligible"
+    : finishedOutcome === "processed" ? "processed"
+    : "healthy_legacy";
+  const ok = state !== "failed" && state !== "missed";
   return NextResponse.json(
-    { ok: h.ok, lastFinishedAt: row?.lastFinishedAt ?? null, ageMinutes: h.ageMinutes, staleAfterMinutes: SCHEDULER_STALE_MINUTES },
-    { status: h.ok ? 200 : 503 }
+    { ok, state, lastFinishedAt: row?.lastFinishedAt ?? null, ageMinutes: h.ageMinutes, staleAfterMinutes: SCHEDULER_STALE_MINUTES },
+    { status: ok ? 200 : 503 }
   );
 }
